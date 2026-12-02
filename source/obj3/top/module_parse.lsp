@@ -54,7 +54,7 @@
 ; var *module_parse$module_schemas* : schemas describing [constant]
 ;   OBJ3 module structure; for use with general_read$reader
 
-(proclaim '(special
+(declaim (special
     *module_parse$module_schemas*
     *general_read$$schema_env*))
 
@@ -216,7 +216,7 @@
   (let ((*general_read$$current_schema* schema)
 	(*general_read$$current_context* context)
 	(*general_read$$starting-position*
-         (file-position #-CLISP *standard-input* #+CLISP (make-stream :input))))
+         (obj3-input-position)))
   (cond ((null schema) nil)
   (t (let ((elt (car schema)) (rest (cdr schema)))
     (let ((restcontext (if rest rest context)))
@@ -719,9 +719,9 @@
 	(print$simple_princ_open *general_read$$current_context*) (terpri))
   (when *obj$input_source* ; nil means may be from terminal
   (princ "filename: ") (princ *obj$input_source*)
-  (when (file-position #-CLISP *standard-input* #+CLISP (make-stream :input))
+  (when (obj3-input-position)
     (princ " at character position: ")
-    (prin1 (file-position *standard-input*)))
+    (prin1 (obj3-input-position)))
   (terpri)
   (when (and *general_read$$current_schema*
 	     (general_read$$is_simple_schema *general_read$$current_schema*))

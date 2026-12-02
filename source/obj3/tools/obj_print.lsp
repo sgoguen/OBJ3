@@ -177,7 +177,7 @@
 
 (defun print$obj (x verb?)
   (if (is-illegal-type x) (progn (princ "illegal#") (print$addr x))
-  (print$print_as (type-of x) x verb?)))
+  (print$print_as (type-of-safe x) x verb?)))
 
 (defun print$print_as (typ x &optional (verb? t) (label nil))
   (when label (princ typ) (princ ":"))
@@ -235,7 +235,7 @@
 (defun print$name (x)
   (print$chk)
   (if (is-illegal-type x) (progn (princ "illegal#") (print$addr x))
-  (let ((typ (type-of x)))
+  (let ((typ (type-of-safe x)))
   (when (and (eq 'vector typ) (= 26 (length x)) (eq 'ac-state (aref x 25)))
      (setq typ 'ac_state)) ;@@@ temp patch
   (case typ
@@ -484,7 +484,7 @@
 
 (defun print$struct (x)
   (if (is-illegal-type x) (progn (princ "illegal#") (print$addr x))
-  (let ((typ (type-of x)))
+  (let ((typ (type-of-safe x)))
   (case typ
     ((symbol fixnum string) (prin1 x))
     (cons

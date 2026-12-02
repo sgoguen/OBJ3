@@ -72,3 +72,16 @@ $(BINARY):	$(SOURCEFILES)
 	./obj3-make.sh
 	make clean
 
+
+# Portable builds (GCL 2.6.x and SBCL 2.x) and the example comparison.
+.PHONY: gcl sbcl compare
+
+gcl:
+	bash ./obj3-compile.sh < /dev/null
+	bash ./obj3-load.sh < /dev/null
+
+sbcl:
+	sbcl --noinform --non-interactive --load obj3-sbcl.lsp
+
+compare: gcl sbcl
+	../../tests/compare.sh

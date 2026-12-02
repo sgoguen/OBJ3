@@ -237,11 +237,12 @@
                     #+CMU float short-float long-float single-float double-float
                     #+CLISP float long-float short-float single-float double-float
                     #+GCL single-float double-float short-float long-float
+                    #+SBCL single-float double-float
                     ))))))
 (defun obj_FLOAT$create_Float (token)
   (coerce (read-from-string token) 'long-float))
 (defun obj_FLOAT$print_Float (val) (prin1 val))
-(defun obj_FLOAT$is_Float (val) (eq 'long-float (type-of val)))
+(defun obj_FLOAT$is_Float (val) (eq 'long-float (type-of-safe val)))
 
 (defun obj$prelude_install ()
   (unless *print$ignore_mods*

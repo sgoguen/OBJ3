@@ -213,107 +213,12 @@
 
 ;;----------------------------------------------------------------------
 ;; special purpose array-allocation routines
-
-#+GCL
-(Clines "
-enum aelttype {  /* array element type */
-aet_object,             /* t */
-aet_ch,                 /* string-char */
-aet_bit,                /* bit */
-aet_fix,                /* fixnum */
-aet_sf,                 /* short-float */
-aet_lf,                 /* long-float */
-aet_char,               /* signed char */
-aet_uchar,              /* unsigned char */
-aet_short,              /* signed short */
-aet_ushort              /* unsigned short */
-};
-")
-
-#+GCL
-(Clines "
-#define    ADIMLIM         16*1024*1024
-#define    ATOTLIM         16*1024*1024
-
-object makefixarr2(m,n)
- object m,n;
-{
-  int s, i, j;
-  object x;
-  int * alloc_relblock(int);
-  int fixnnint(object);
-
-  x = alloc_object(t_array);
-  x->a.a_self = NULL;
-  x->a.a_displaced = Cnil;
-  x->a.a_rank = 2;
-  x->a.a_dims = NULL;
-  x->a.a_elttype = aet_fix;
-  vs_base[0] = x;
-  x->a.a_dims = (int *)alloc_relblock(sizeof(int)*2);
-  if ((j = fixnnint(m)) > ADIMLIM) {
-          vs_push(make_fixnum(1));
-          FEerror(\"The ~:R array dimension, ~D, is too large.\",
-                  2, vs_head, m);
-  }
-  s = (x->a.a_dims[0] = j);
-  if ((j = fixnnint(n)) > ADIMLIM) {
-       vs_push(make_fixnum(2));
-       FEerror(\"The ~:R array dimension, ~D, is too large.\",
-               2, vs_head, n);
-  }
-  s *= (x->a.a_dims[1] = j);
-  if (s > ATOTLIM) {
-      vs_push(make_fixnum(s));
-      FEerror(\"The array total size, ~D, is too large.\",
-              1, vs_head);
-  }
-  x->a.a_dim = s;
-  x->a.a_adjustable = 0;
-  x->fixa.fixa_self = (fixnum *)alloc_relblock(sizeof(fixnum)*s);
-  for (i = 0;  i < s;  i++) x->fixa.fixa_self[i] = 0;
-  return x;
-}
-
-object makefixarr1(n)
- object n;
-{
-  int d, i;
-  object x;
-  int * alloc_relblock(int);
-  int fixnnint(object);
-
-  if ((d = fixnnint(n)) > ADIMLIM)
-       FEerror(\"The vector dimension, ~D, is too large.\",
-               1, n);
-  x = alloc_object(t_vector);
-  x->v.v_self = NULL;
-  x->v.v_displaced = Cnil;
-  x->v.v_dim = d;
-  x->v.v_adjustable = 0;
-  x->v.v_elttype = (short)aet_fix;
-  x->v.v_hasfillp = FALSE;
-  x->v.v_fillp = x->v.v_dim;
-  x->fixa.fixa_self = (fixnum *)alloc_relblock(sizeof(fixnum)*d);
-  for (i = 0;  i < d;  i++) x->fixa.fixa_self[i] = 0;
-  return x;
-}
-")
-
-#+GCL (defentry make-array2 (object object) (object makefixarr2))
-#+GCL (defentry make-array1 (object) (object makefixarr1))
-
-;; More generic KCL/GCL versions:
-;;(defun make-array1 (dimension)
-;;  (si:make-vector 'fixnum dimension nil nil nil 0 nil))
-;;(defun make-array2 (m n)
-;;  (si:make-pure-array 'fixnum nil nil 0 nil m n))
+;; (These used to be hand-written GCL C code; the portable versions below
+;; are used everywhere now.)
 
 ;; Generic versions
-#+(or LUCID CMU CLISP)
 (defun make-array1 (m)
   (make-array m :element-type 'fixnum :initial-element 0))
-#+(or LUCID CMU CLISP)
 (defun make-array2 (m n)
   (make-array (list m n) :element-type 'fixnum :initial-element 0))
 

@@ -42,63 +42,8 @@
 (defun batr (o) nil)
 (defun sig-setup () nil)
           
-#+GCL (progn
-        (defCfun "static object signalfn(x,y) object x,y;" :int
-          "signal(fix(x),(void (*)())(fix(y)));"
-          "Creturn(Cnil);")
-        (defentry signalfn (object object) (object signalfn))
-
-        (defun return-to-top-level ()
-          (let ((val *top-level-tag*)) (throw val val)))
-
-        (defCfun "static object signalhandler()" :int
-          ((signal-handler-fn))
-          "printf(\"Signalhandler continued -- return to top\\n\");"
-          ((return-to-top-level)))
-        (defun signal-handler-fn ()
-          (terpri) (princ "***Fatal Error***") (terpri)
-          (break))
-
-        (defCfun "static object errorhandler()" :int
-          ((error-handler-fn))
-          "printf(\"Errorhandler continued -- return to top\\n\");"
-          ((return-to-top-level)))
-        (defun error-handler-fn ()
-          (break))
-
-        (defCfun "static object signal4fn()" :int
-          "printf(\"Signal 4: Illegal instruction\\n\");"
-          "errorhandler();")
-        (defCfun "static object signal7fn()" :int
-          "printf(\"Signal 7: EMT instruction\\n\");"
-          "errorhandler();")
-        (defCfun "static object signal8fn()" :int
-          "printf(\"Signal 8: Floating point exception\\n\");"
-          "errorhandler();")
-        (defCfun "static object signal10fn()" :int
-          "printf(\"Signal 10: Bus error\\n\");"
-          "errorhandler();")
-        (defCfun "static object signal11fn()" :int
-          "printf(\"Signal 11: Segmentation violation\\n\");"
-          "errorhandler();")
-
-        ;; This was originally written with a switch statement but
-        ;; that resulted in bus errors with some versions of KCL (on
-        ;; SUN when -J flag is used for as bug not for cc)
-
-        (defCfun "static object batr(x) object x;" :int
-          "{ int val;"
-          "val = fix(x);"
-          "if (4 == val) Creturn(make_fixnum((int)signal4fn));"
-          "if (7 == val) Creturn(make_fixnum((int)signal7fn));"
-          "if (8 == val) Creturn(make_fixnum((int)signal8fn));"
-          "if (10 == val)  Creturn(make_fixnum((int)signal10fn));"
-          "if (11 == val)  Creturn(make_fixnum((int)signal11fn));"
-          "Creturn(make_fixnum((int)signalhandler));"
-          "}")
-        (defentry batr (object) (object batr))
-
-        (defun sig-setup ()
-          (dolist (s '(4 7 8 10 11))
-            (signalfn s (batr s)))))
-
+;; GCL used to install C signal handlers here.  They relied on K&R C
+;; and on casting function pointers to int, which modern compilers and
+;; 64-bit GCL reject, so the portable no-op defaults above are used on
+;; every implementation.  GCL and SBCL both turn the usual fatal signals
+;; into Lisp errors on their own.

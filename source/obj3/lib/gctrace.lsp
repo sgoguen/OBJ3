@@ -46,34 +46,10 @@
 (defun gc-show (x) nil)
   
 #+GCL
-(defCfun "int gc_start()" :int
-  "printf(\"[GC...\"); fflush(stdout);")
+(defun gc-trace () (setq si::*notify-gbc* t))
 
 #+GCL
-(defCfun "int gc_end()" :int
-  "printf(\"GC]\"); fflush(stdout);")
-
-#+GCL
-(defCfun "object gctron()" :int
-  "extern int (*GBC_enter_hook)();"
-  "extern int (*GBC_exit_hook)();"
-  "GBC_enter_hook = &gc_start;"
-  "GBC_exit_hook = &gc_end;"
-  "Creturn(Cnil);")
-
-#+GCL
-(defentry gc-trace () (object gctron))
-
-#+GCL
-(defCfun "object gctroff()" :int
-  "extern int (*GBC_enter_hook)();"
-  "extern int (*GBC_exit_hook)();"
-  "GBC_enter_hook = NULL;"
-  "GBC_exit_hook = NULL;"
-  "Creturn(Cnil);")
-
-#+GCL
-(defentry gc-no-trace () (object gctroff))
+(defun gc-no-trace () (setq si::*notify-gbc* nil))
 
 #+LUCID
 (defun gc-show (x)
@@ -99,3 +75,14 @@
 #+CMU
 (defun gc-no-trace ()
   (setq ext:*gc-verbose* nil))
+
+#+SBCL
+(defun gc-trace ()
+  (pushnew 'gc-trace-report sb-ext:*after-gc-hooks*))
+
+#+SBCL
+(defun gc-trace-report () (princ "[GC]") (finish-output))
+
+#+SBCL
+(defun gc-no-trace ()
+  (setq sb-ext:*after-gc-hooks* (remove 'gc-trace-report sb-ext:*after-gc-hooks*)))

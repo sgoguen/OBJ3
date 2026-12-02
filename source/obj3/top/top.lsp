@@ -46,7 +46,7 @@
 
 (defvar *top-level-tag*
   #+GCL si::*quit-tag*
-  #+(or LUCID CMU CLISP) '(*quit-tag*))
+  #+(or LUCID CMU CLISP SBCL) '(*quit-tag*))
 
 (defvar $$debug nil)
 (defvar $$debug_level  1)
@@ -85,7 +85,8 @@
   #+GCL (si:getenv x)
   #+LUCID (environment-variable x)
   #+CMU (getenv-impl x)
-  #+CLISP (getenv x))
+  #+CLISP (getenv x)
+  #+SBCL (sb-ext:posix-getenv x))
 
 (defun sp (n)
   (dotimes (i n) (princ " ")))
@@ -130,7 +131,7 @@
   (obj3-greeting)
   (when (get-env-var "OBJ3-TIMING") (setq $$time-red t))
   #+LUCID (when (get-env-var "OBJ3-BATCH") (buffer-on))
-  #+GCL (process-args)
+  #+(or GCL SBCL) (process-args)
   (let ((quit-flag nil))
     (loop
        (catch *top-level-tag*
@@ -352,9 +353,10 @@
       #+GCL (progn (princ (namestring (probe-file "."))) (terpri))
       #+LUCID (progn (princ (working-directory)) (terpri))
       #+(or CMU CLISP) (progn (princ (namestring (default-directory))) (terpri))
+      #+SBCL (progn (princ (namestring *default-pathname-defaults*)) (terpri))
       )
      ((equal "ls" (car inp))
-      #+GCL (system "ls")
+      #+(or GCL SBCL) (system "ls")
       #+LUCID (lucid::%execute-system-command "ls")
       #+(or CMU CLISP) (ext:run-program "ls" nil :output t)
       )
@@ -372,6 +374,11 @@
 		(lisp::%set-default-directory fn)
 		(progn (princ "Directory not found") (terpri))))
       #+CLISP (progn (princ "cd unsupported under CLISP") (terpri))
+      #+SBCL (let ((fn (expand_file_name (cadr inp))))
+               (if (probe-file (concatenate 'string fn "/"))
+                   (setq *default-pathname-defaults*
+                         (probe-file (concatenate 'string fn "/")))
+                   (progn (princ "Directory not found") (terpri))))
       )
      )
    (setq *obj$print_errors* t)
@@ -470,15 +477,24 @@
   (princ "returning to top level") (terpri)
   (throw 'obj3-top-level-error t))
 
+;; file-position signals an error on a terminal or pipe in modern
+;; Lisps, so only ask a real file stream for its position.
+(defun obj3-input-position ()
+  (let ((s #-CLISP *standard-input* #+CLISP (make-stream :input)))
+    (loop while (typep s 'synonym-stream)
+          do (setq s (symbol-value (synonym-stream-symbol s))))
+    (and (typep s 'file-stream)
+         (file-position s))))
+
 (defun obj3-return-to-top ()
   (throw 'obj3-top-level-error t))
 
 (defun obj3-indicate-position ()
   (when *obj$input_source* ; nil means may be from terminal
   (princ "filename: ") (princ *obj$input_source*)
-  (when (file-position #-CLISP *standard-input* #+CLISP (make-stream :input))
+  (when (obj3-input-position)
     (princ " in top-level form ending at character position: ")
-    (prin1 (file-position #-CLISP *standard-input* #+CLISP (make-stream :input))))
+    (prin1 (obj3-input-position)))
   (terpri)))
 
 (defun obj3-init-files ()
@@ -557,6 +573,21 @@
   (when (usual-output-case)
     (lucid::osi-buffered-stream-auto-force
      (lucid::split-stream-output-stream *terminal-io*))))
+
+;; Command line arguments: -in FILE, -inq FILE (quiet), -evq FILE (Lisp).
+#+SBCL
+(defun process-args ()
+  (catch *top-level-tag* (catch 'obj3-top-level-error (catch 'obj3-error
+    (let ((args (cdr sb-ext:*posix-argv*)))
+      (loop while args
+            do (let ((a (pop args)))
+                 (cond ((and (equal "-in" a) args)
+                        (obj_input (pop args)))
+                       ((and (equal "-inq" a) args)
+                        (let ((*obj$input_quiet* t))
+                          (obj_input (pop args))))
+                       ((and (equal "-evq" a) args)
+                        (load_file (pop args)))))))))))
 
 #+GCL
 (defun process-args ()

@@ -59,10 +59,20 @@
 
 ; fixnum/bignum < symbol < cons < othernumber
 
+#+SBCL
+(defun obj3-structure-ref (x i)
+  (slot-value x (sb-mop:slot-definition-name
+                 (nth i (sb-mop:class-slots (class-of x))))))
+
 (defun ob< (x y) (eq 'lt (ob-compare x y)))
 
+;; type-of returns different things on different Lisps (SBCL returns
+;; e.g. (INTEGER 0 4611686018427387903) for a fixnum), so use GCL-style
+;; type names everywhere to keep the ordering the same.
+(defun ob-type-of (x) (type-of-safe x))
+
 (defun ob-compare (x y)
-  (let ((typex (type-of x)) (typey (type-of y)))
+  (let ((typex (ob-type-of x)) (typey (ob-type-of y)))
     (if (and (eq 'fixnum typex) (eq 'fixnum typey))
         (if (< (the fixnum x) (the fixnum y)) 'lt
             (if (< (the fixnum y) (the fixnum x)) 'gt
@@ -113,19 +123,21 @@
                                                             'lt)
                                                         ;; CMU CL and CLISP provides no (obvious) type predicate for structures and
                                                         ;; structures are typep 'symbol, thus this code will never be run.
-                                                        #-(or LUCID GCL) (assert nil)
-                                                        #+(or LUCID GCL)
+                                                        #-(or LUCID GCL SBCL) (assert nil)
+                                                        #+(or LUCID GCL SBCL)
                                                         (if (typep y 'sequence) 'gt
-                                                            (if (typep x 'structure)
-                                                                (if (typep y 'structure)
+                                                            (if (typep x #-SBCL 'structure #+SBCL 'structure-object)
+                                                                (if (typep y #-SBCL 'structure #+SBCL 'structure-object)
                                                                     (let ((lenx
                                                                            #+LUCID (sys:structure-length x nil)
+                                                                           #+SBCL (length (sb-mop:class-slots (class-of x)))
                                                                            #+GCL (length
                                                                                   #-AKCL (get typex 'si:slot-descriptions)
                                                                                   #+AKCL (system::s-data-slot-descriptions
                                                                                           (get typex 'system:s-data))))
                                                                           (leny
                                                                            #+LUCID (sys:structure-length y nil)
+                                                                           #+SBCL (length (sb-mop:class-slots (class-of y)))
                                                                            #+GCL (length
                                                                                   #-AKCL (get typey 'si:slot-descriptions)
                                                                                   #+AKCL (system::s-data-slot-descriptions
@@ -133,14 +145,16 @@
                                                                       (dotimes (i (min lenx leny) (ob-compare lenx leny))
                                                                         (let ((xi
                                                                                #+LUCID (sys:structure-ref x i nil)
+                                                                               #+SBCL (obj3-structure-ref x i)
                                                                                #+GCL (si:structure-ref x typex i))
                                                                               (yi
                                                                                #+LUCID (sys:structure-ref y i nil)
+                                                                               #+SBCL (obj3-structure-ref y i)
                                                                                #+GCL (si:structure-ref y typey i)))
                                                                           (let ((cmp (ob-compare xi yi)))
                                                                             (unless (eq 'eq cmp) (return cmp))))))
                                                                     'lt)
-                                                                (if (typep y 'structure) 'gt
+                                                                (if (typep y #-SBCL 'structure #+SBCL 'structure-object) 'gt
                                                                     (if (string-lessp (string typex) (string typey)) 'lt
                                                                         (if (string-lessp (string typey) (string typex)) 'gt
                                                                             (let ((xa (addr_of x)) (ya (addr_of y)))
