@@ -48,6 +48,11 @@ def ensureBool (m : Module) : TopM Module := do
   | some b => return (← importInto m b "protecting").refresh (← get).env
   | none => return m
 
+def lookupSort (sm : List (String × SortId)) (n : String) : Option SortId :=
+  match sm.find? (fun p => p.1 == n) with
+  | some p => some p.2
+  | none => none
+
 /-! ## Module expressions -/
 
 /-- Split a token list at top-level occurrences of `sep`. -/
@@ -66,6 +71,113 @@ def splitTop (toks : Array String) (sep : String) : Array (Array String) := Id.r
       cur := #[]
     else cur := cur.push t
   return res.push cur
+
+/-- Position of a top-level `*` followed by `(` ending the expression. -/
+def findRenameStar (toks : Array String) : Option Nat := Id.run do
+  if toks.size < 3 || toks.back! != ")" then return none
+  let mut depth : Int := 0
+  let mut res := none
+  for i in [0:toks.size] do
+    let t := toks[i]!
+    if t == "(" || t == "[" then depth := depth + 1
+    if t == ")" || t == "]" then depth := depth - 1
+    if t == "*" && depth == 0 && toks[i+1]? == some "(" then res := some i
+  -- the parenthesized group after * must close at the end
+  match res with
+  | some i =>
+    let mut d : Int := 0
+    for j in [i+1:toks.size] do
+      let t := toks[j]!
+      if t == "(" then d := d + 1
+      if t == ")" then
+        d := d - 1
+        if d == 0 && j != toks.size - 1 then return none
+    return some i
+  | none => return none
+
+/-- Rename sorts and operators of a module (`M * (...)`): renamed sorts and
+    every operator whose rank mentions them get fresh copies; rules are
+    translated. -/
+def renameModule (base : Module) (inner : Array String) : TopM Module := do
+  let name := base.name ++ " * (" ++ tokStr inner ++ ")"
+  if let some m ← getModule? name then return m
+  let env0 := (← get).env
+  let mut sortMap : Std.HashMap SortId SortId := {}
+  let mut opRen : List (List String × List String) := []
+  for item in splitTop inner "," do
+    if item.isEmpty then continue
+    match item.findIdx? (· == "to") with
+    | some ti =>
+      let lhs := item.extract 1 ti
+      let rhs := item.extract (ti+1) item.size
+      if item[0]! == "sort" then
+        match findSortIn env0 base (tokStr lhs) with
+        | some sid =>
+          let s ← get
+          let nid := s.env.sorts.size
+          set { s with env := { s.env with sorts := s.env.sorts.push { name := tokStr rhs, module := name } } }
+          sortMap := sortMap.insert sid nid
+        | none => warn s!"Warning: renaming: sort not found {tokStr lhs}"
+      else if item[0]! == "op" then
+        -- drop an optional rank `: ... -> ...`
+        let lhs := match lhs.findIdx? (· == ":") with
+          | some ci => lhs.extract 0 ci
+          | none => lhs
+        opRen := (stripParens lhs, stripParens rhs) :: opRen
+    | none => pure ()
+  let mapS (s : SortId) : SortId := sortMap.getD s s
+  let mut opMap : Std.HashMap OpId OpId := {}
+  let mut newOps : Array OpId := #[]
+  for o in base.ops do
+    let info := (← get).env.ops[o]!
+    let newName := (opRen.find? (·.1 == info.name)).map (·.2)
+    let arity := info.arity.map mapS
+    let coar := mapS info.coarity
+    if newName.isNone && arity == info.arity && coar == info.coarity then
+      newOps := newOps.push o
+    else
+      let nm := newName.getD info.name
+      let (prec, form, isStd) :=
+        if newName.isSome then computeForm nm arity info.assoc (some info.prec) none
+        else (info.prec, info.form.map (fun f => match f with
+                | .arg p s => .arg p (mapS s)
+                | t => t), info.isStandard)
+      let s ← get
+      let o' := s.env.ops.size
+      let ni : OpInfo := { info with name := nm, nameKey := " ".intercalate nm, arity := arity, coarity := coar }
+      let ni := { ni with prec := prec, form := form, isStandard := isStd }
+      set { s with env := { s.env with ops := s.env.ops.push ni } }
+      opMap := opMap.insert o o'
+      newOps := newOps.push o'
+  let sorts := base.sorts.map mapS
+  let subs := base.subs.map (fun (a, b) => (mapS a, mapS b))
+  let mut m : Module := { base with name, sorts, subs, ops := newOps, rules := #[], ruleIdx := {} }
+  m := { m with principal := base.principal.map mapS }
+  m := { m with vars := base.vars.fold (fun acc x s => acc.insert x (mapS s)) {} }
+  m := m.refresh (← get).env
+  let c : Ctx := { env := (← get).env, mod := m }
+  let rec tr (t : Term) : Term :=
+    match t with
+    | .var x s => .var x (mapS s)
+    | .app o as _ _ => mkApp c (opMap.getD o o) (as.map tr)
+    | t => t
+  -- identities of copied operators
+  for (o, o') in opMap.toList do
+    let info := (← get).env.ops[o]!
+    if let some id := info.idElem then
+      modify fun s => { s with env := { s.env with ops := s.env.ops.modify o' (fun i => { i with idElem := some (tr id) }) } }
+  let c : Ctx := { env := (← get).env, mod := m }
+  let _ := c
+  for r in base.rules do
+    let rhs := match r.rhs with
+      | .term t => Rhs.term (tr t)
+      | b => b
+    let idCond := r.idCond.map (fun b => b.map (fun (x, t) => (x, tr t)))
+    m ← addRuleToModule m { r with lhs := tr r.lhs, rhs, cond := r.cond.map tr, idCond }
+  m := m.refresh (← get).env
+  let mfinal := m
+  modify fun s => { s with env := { s.env with modules := s.env.modules.insert name mfinal } }
+  return mfinal
 
 mutual
 
@@ -89,9 +201,11 @@ partial def evalModExp (toks0 : Array String) : TopM Module := do
     let s ← get
     set { s with env := { s.env with modules := s.env.modules.insert name m } }
     return m
-  -- renaming `M * (...)` is not supported yet
-  if toks.contains "*" then
-    throw (IO.userError s!"module renaming not supported yet: {tokStr toks}")
+  -- renaming `M * (sort A to B, op f to g)`
+  if let some starIdx := findRenameStar toks then
+    let base ← evalModExp (toks.extract 0 starIdx)
+    let inner := toks.extract (starIdx + 2) (toks.size - 1)
+    return ← renameModule base inner
   match toks.toList with
   | [name] =>
     match ← getModule? name with
@@ -129,16 +243,17 @@ partial def instantiate (name : String) (args0 : Array (Array String)) : TopM Mo
   set { s with input := { src := tmpl.src, toks := tmpl.body, pos := 0 } }
   let mut m ← newModule instName tmpl.kind
   let mut aliases : List (String × SortId) := []
-  for (pname, actual, sortMap, opMap) in bindings do
-    m ← importInto m actual "protecting"
+  let mut substs : List (String × Array String) := []
+  for i in [0:bindings.size] do
+    let (pname, actual, sortMap, opMap) := bindings[i]!
+    let th ← evalModExp (tokenizeStr (tmpl.params.find? (·.1 == pname)).get!.2)
     for (sn, sid) in sortMap do
       aliases := (sn, sid) :: (sn ++ "." ++ pname, sid) :: aliases
-    -- operator aliases for renamed theory operators
+    -- operator aliases for theory operators mapped by the view
+    let mut aliasOps : Array OpId := #[]
     for (key, (vs, target)) in opMap do
       let env := (← get).env
-      -- find the theory operator by key among the theory's ops
-      let thOps := (← evalModExp (tokenizeStr (tmpl.params.find? (·.1 == pname)).get!.2)).ops
-      for o in thOps do
+      for o in th.ops do
         let info := env.ops[o]!
         if info.nameKey == key then
           let arity := info.arity.map (fun s =>
@@ -150,13 +265,31 @@ partial def instantiate (name : String) (args0 : Array (Array String)) : TopM Mo
             | none => info.coarity
           let o' := env.ops.size
           let s ← get
-          let newInfo : OpInfo := { info with arity := arity, coarity := coar }
+          let form := info.form.map (fun f => match f with
+            | .arg p s => .arg p (match sortMap.find? (·.1 == env.sorts[s]!.name) with
+                                  | some (_, s') => s'
+                                  | none => s)
+            | t => t)
+          let newInfo : OpInfo := { info with arity := arity, coarity := coar, form := form }
           let newInfo := { newInfo with aliasOf := some (vs, target), assoc := false, comm := false, idElem := none }
           let newInfo := { newInfo with module := instName }
           set { s with env := { s.env with ops := s.env.ops.push newInfo } }
-          m := { m with ops := m.ops.push o' }
-  let substs : List (String × Array String) := (List.range args.size).map fun i =>
-    (tmpl.params[i]!.1, args[i]!)
+          aliasOps := aliasOps.push o'
+    -- the parameter stands for the actual module seen through the view
+    let envNow := (← get).env
+    let thPrincipal := th.sorts.find? (fun x => envNow.sorts[x]!.module == th.name)
+    let imgPrincipal : Option SortId := match thPrincipal with
+      | some ps => lookupSort sortMap envNow.sorts[ps]!.name
+      | none => actual.principal
+    let imgName := "%" ++ tokStr args[i]!
+    let img : Module := { actual with name := imgName }
+    let img := { img with ops := actual.ops ++ aliasOps }
+    let img := { img with principal := imgPrincipal.orElse (fun _ => actual.principal) }
+    let img := { img with imports := actual.imports.push ("protecting", actual.name) }
+    let img := img.refresh (← get).env
+    modify fun s => { s with env := { s.env with modules := s.env.modules.insert imgName img } }
+    m ← importInto m img "protecting"
+    substs := (pname, #[imgName]) :: substs
   scopeRef.set { sortAlias := aliases ++ savedScope.sortAlias, paramSubst := substs }
   let result ← try
       let mb ← elabBody m
@@ -169,6 +302,9 @@ partial def instantiate (name : String) (args0 : Array (Array String)) : TopM Mo
   set { s with input := saved }
   match result with
   | some m1 =>
+    -- view aliases are only visible while elaborating the body
+    let env := (← get).env
+    let m1 := { m1 with ops := m1.ops.filter (fun o => env.ops[o]!.aliasOf.isNone) }
     let m2 ← finalizeModule (← ensureBool m1)
     let s ← get
     set { s with env := { s.env with modules := s.env.modules.insert instName m2 } }
@@ -195,6 +331,24 @@ partial def resolveView (th : Module) (arg : Array String) :
       let target ← evalModExp (arg.extract (ti+1) (arg.size - 1))
       defaultView th target
     | _, _ => throw (IO.userError "bad view")
+  else if arg.size ≥ 4 && arg[0]! == "(" && (arg.back!.startsWith "." ) then
+    -- an operator as actual parameter: (op).MOD
+    let modName := arg.back!.drop 1
+    let opName := (arg.extract 1 (arg.size - 2)).toList
+    let target ← evalModExp #[modName]
+    let some o2 := target.ops.find? (fun o => env.ops[o]!.name == opName)
+      | throw (IO.userError s!"operator not found: {tokStr arg}")
+    let thOps := th.ops.filter (fun o => env.ops[o]!.module == th.name)
+    let some o := thOps[0]? | throw (IO.userError "theory has no operator")
+    let info := env.ops[o]!
+    let info2 := env.ops[o2]!
+    let mut sm : List (String × SortId) := []
+    for i in [0:info.arity.size] do
+      sm := (env.sorts[info.arity[i]!]!.name, info2.arity[i]!) :: sm
+    sm := (env.sorts[info.coarity]!.name, info2.coarity) :: sm
+    let vs := (List.range info.arity.size).toArray.map (fun i => s!"%v{i}")
+    let args := (List.range info.arity.size).toArray.map (fun i => Term.var s!"%v{i}" info2.arity[i]!)
+    return ({ target with principal := some info2.coarity }, sm, [(info.nameKey, (vs, .app o2 args info2.coarity false))])
   else if arg.size == 1 && (← get).views.contains arg[0]! then
     let v := (← get).views.get! arg[0]!
     let target ← evalModExp (tokenizeStr v.toMod)
@@ -218,7 +372,15 @@ partial def defaultView (th : Module) (target : Module) :
       | some t => t
       | none => target.principal.getD (target.sorts.back?.getD 0)
     sm := (n, tgt) :: sm
-  return (target, sm, [])
+  -- theory operators mapped through alias operators of the target
+  let thOps := th.ops.filter (fun o => env.ops[o]!.module == th.name)
+  let mut om : List (String × (Array String × Term)) := []
+  for o in thOps do
+    let key := env.ops[o]!.nameKey
+    match target.ops.find? (fun o2 => env.ops[o2]!.nameKey == key && env.ops[o2]!.aliasOf.isSome) with
+    | some o2 => om := (key, env.ops[o2]!.aliasOf.get!) :: om
+    | none => pure ()
+  return (target, sm, om)
 
 partial def viewBody (th : Module) (target : Module) (body : Array String) :
     TopM (Module × List (String × SortId) × List (String × (Array String × Term))) := do
@@ -378,7 +540,7 @@ partial def elabItem (m0 : Module) (tok : Token) : TopM Module := do
     let mut m := m
     for nm in names do
       m ← declareOp m nm arity coar attrs
-    return m.refresh (← get).env
+    propagateAttrs m
   | "var" | "vars" =>
     let names ← readUntil [":"]
     expectTok ":"
@@ -478,7 +640,32 @@ partial def elabItem (m0 : Module) (tok : Token) : TopM Module := do
     for sm in srcs do
       for (x, srt) in sm.vars.toList do vs := vs.insert x srt
     return { m with vars := vs }
-  | "dfn" | "define" | "as" | "op-as" =>
+  | "op-as" =>
+    -- op-as f : S -> S for t if c . : treated simply as a declaration
+    warn "Warning: operator assertion being treated simply as a declaration"
+    let nameToks ← readUntil [":"]
+    expectTok ":"
+    let arityToks ← readUntil ["->"]
+    expectTok "->"
+    let some coarT ← nextTok | return m
+    let _ ← readUntil ["[", "."]
+    let attrs ← if (← peekTok) == some "[" then readAttrs else pure {}
+    let _ ← readUntilDot
+    let arity ← arityToks.mapM (findSort! m)
+    let coar ← findSort! m coarT
+    let m ← declareOp m (stripParens nameToks) arity coar attrs
+    return m.refresh (← get).env
+  | "dfn" | "define" =>
+    -- dfn NAME is MODEXP . : protecting MODEXP * (sort principal to NAME)
+    let some nm ← nextTok | return m
+    expectTok "is"
+    let me ← readUntilDot
+    let base ← evalModExp me
+    let some ps := base.principal | throw (IO.userError "dfn: module has no principal sort")
+    let psName := (← get).env.sorts[ps]!.name
+    let ren ← renameModule base #["sort", psName, "to", nm]
+    importInto m ren "protecting"
+  | "as" =>
     let _ ← readUntilDot
     warn s!"Warning: '{t}' not supported yet (ignored)"
     return m
@@ -612,6 +799,8 @@ def doReduce : TopM Unit := do
       | some m => pure m
       | none => throw (IO.userError "no current module")
   let m := m.refresh (← get).env
+  if modName.isSome && (← get).openMod.isNone then
+    modify fun s => { s with cur := some m.name }
   out "=========================================="
   let ps ← parseTerm m termT
   match ps[0]? with
@@ -760,7 +949,7 @@ partial def command (tok : Token) : TopM Bool := do
     match (← get).openMod with
     | some m =>
       if ["op","ops","var","vars","eq","cq","ceq","let","sort","sorts","subsort","subsorts",
-          "pr","protecting","ex","extending","us","using","inc","including","["].contains t then
+          "pr","protecting","ex","extending","us","using","inc","including","[","vars-of","bq","cq"].contains t then
         out "=========================================="
         let m' ← elabItem m tok
         modify fun s => { s with openMod := some (m'.refresh s.env) }

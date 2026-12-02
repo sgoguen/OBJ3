@@ -28,6 +28,14 @@ def reductions(text):
     i = 0
     while i < len(lines):
         ln = lines[i]
+        if ln.startswith('reduce in ') and ' : ' not in ln:
+            # module name wrapped over several lines
+            k = i + 1
+            while k < len(lines) and ' : ' not in ln and lines[k].startswith('    '):
+                ln += ' ' + lines[k].strip()
+                k += 1
+            if ' : ' in ln:
+                i = k - 1
         m = re.match(r'^reduce in (.*?) : (.*)$', ln)
         if not m:
             i += 1
@@ -49,9 +57,14 @@ def reductions(text):
             rew = lines[i].split(':', 1)[1].strip()
             i += 1
         if i < len(lines) and lines[i].startswith('result '):
+            rl = lines[i]
+            while ': ' not in rl and i + 1 < len(lines) and lines[i+1].startswith('    '):
+                i += 1
+                rl += ' ' + lines[i].strip()
+            lines[i] = rl
             m2 = re.match(r'^result (.*?): (.*)$', lines[i])
             if m2:
-                srt, out = m2.group(1), m2.group(2)
+                srt, out = m2.group(1).split('.(')[0], m2.group(2)
                 i += 1
                 while i < len(lines) and not lines[i].startswith('====') \
                         and not lines[i].startswith('OBJ>') and lines[i].strip() != '':
@@ -64,7 +77,7 @@ def run_lean(ex):
     d, f = os.path.split(ex)
     try:
         p = subprocess.run([BIN, '--prelude', PRELUDE, f], cwd=os.path.join(EXAMPLES, d),
-                           capture_output=True, text=True, timeout=300)
+                           capture_output=True, text=True, timeout=60)
         return p.stdout + p.stderr
     except subprocess.TimeoutExpired:
         return 'TIMEOUT'

@@ -67,7 +67,9 @@ structure TopState where
 abbrev TopM := StateT TopState IO
 
 def out (s : String) : TopM Unit := do
-  if !(← get).quiet then IO.println s
+  if !(← get).quiet then
+    IO.println s
+    (← IO.getStdout).flush
 
 def warn (s : String) : TopM Unit := out s
 
@@ -582,10 +584,37 @@ def importInto (m : Module) (imp : Module) (mode : String) : TopM Module := do
     m ← addRuleToModule m r
   for b in imp.builtins do
     if !m.builtins.contains b then m := { m with builtins := m.builtins.push b }
+  if m.principal.isNone && imp.name != "BOOL" && (mode == "protecting" || mode == "pr" || mode == "extending" || mode == "ex" || mode == "including" || mode == "inc") then
+    m := { m with principal := imp.principal }
   m := { m with imports := m.imports.push (mode, impKey) ++ (imp.imports.filter (fun i => !m.imports.any (·.2 == i.2))) }
   return m
 
+/-- Overloaded operators below an operator with equational attributes
+    inherit them (`mod_eval$$propagate_attributes`). -/
+def propagateAttrs (m : Module) : TopM Module := do
+  let env := (← get).env
+  let m := m.refresh env
+  let c : Ctx := { env, mod := m }
+  let mut ops := env.ops
+  for o in m.ops do
+    let info := env.ops[o]!
+    if info.aliasOf.isSome || info.retract.isSome || info.arity.size != 2 then continue
+    for o2 in c.overloads o do
+      if o2 == o then continue
+      let i2 := env.ops[o2]!
+      let below := c.le info.coarity i2.coarity &&
+        (List.range info.arity.size).all (fun i => c.le info.arity[i]! i2.arity[i]!)
+      if below && (i2.assoc || i2.comm || i2.idem || i2.idElem.isSome) then
+        let cur := ops[o]!
+        let upd := { cur with assoc := cur.assoc || i2.assoc, comm := cur.comm || i2.comm,
+                              idem := cur.idem || i2.idem }
+        let upd := if upd.idElem.isNone then { upd with idElem := i2.idElem, idRightOnly := i2.idRightOnly } else upd
+        ops := ops.set! o upd
+  modify fun s => { s with env := { s.env with ops := ops } }
+  return m.refresh (← get).env
+
 def finalizeModule (m : Module) : TopM Module := do
+  let m ← propagateAttrs m
   let env := (← get).env
   let mut m := m.refresh env
   -- theory rules for operators declared here

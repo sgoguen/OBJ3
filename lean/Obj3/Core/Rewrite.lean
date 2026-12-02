@@ -34,7 +34,7 @@ structure Step where
 
 structure RState where
   rewrites : Nat := 0
-  limit : Nat := 50000000
+  limit : Nat := 5000000
   record : Bool := false
   steps : Array Step := #[]
   trace : Bool := false

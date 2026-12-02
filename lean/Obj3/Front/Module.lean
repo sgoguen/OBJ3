@@ -84,6 +84,9 @@ def Module.refresh (env : Env) (m : Module) : Module := Id.run do
          (List.range info.arity.size).all (fun i => c.le info.arity[i]! i'.arity[i]!) &&
          (info.coarity != i'.coarity || (List.range info.arity.size).any (fun i => info.arity[i]! != i'.arity[i]!))))
     if !general then continue
+    -- operators hidden by a view's alias for the same operator
+    if info.aliasOf.isNone && m.ops.any (fun o2 => o2 != o && env.ops[o2]!.aliasOf.isSome && c.sameOp o o2) then
+      continue
     match syntacticKey info with
     | some k => dict := dict.insert k ((dict.getD k #[]).push o)
     | none => juxt := juxt.push o

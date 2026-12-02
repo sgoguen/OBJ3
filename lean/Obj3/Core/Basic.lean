@@ -262,6 +262,7 @@ def overloads (c : Ctx) (o : OpId) : Array OpId :=
 /-- Pick the lowest overloaded operator applicable to the argument sorts
     (`operator_table$lowest_operator`). -/
 def lowestOp (c : Ctx) (o : OpId) (argSorts : Array SortId) : OpId := Id.run do
+  if (c.op o).aliasOf.isSome then return o
   let cands := (c.overloads o).filter fun o' =>
     let ar := (c.op o').arity
     ar.size == argSorts.size &&
