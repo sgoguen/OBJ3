@@ -265,7 +265,13 @@ def tokStr (toks : Array String) : String := " ".intercalate toks.toList
 
 /-! ## Rules -/
 
-def addRuleToModule (m : Module) (r : Rule) : TopM Module := do
+def addRuleToModule (m : Module) (r0 : Rule) : TopM Module := do
+  let r ← if r0.uid == 0 then do
+      let s ← get
+      set { s with nextUid := s.nextUid + 1 }
+      pure { r0 with uid := s.nextUid }
+    else pure r0
+  if m.rules.any (·.uid == r.uid) then return m
   let env := (← get).env
   match r.lhs with
   | .app o _ _ _ =>
@@ -559,7 +565,7 @@ def idCompletions (c : Ctx) (r : Rule) : Array Rule × Rule := Id.run do
       -- subsumed by the original rule?
       if (firstMatch c r.lhs lhs).isSome then continue
       if good.any (fun g => (firstMatch c g.lhs lhs).isSome) then continue
-      good := good.push { r with lhs, rhs := rhs', cond, label := r.label.map (· ++ "-compl") }
+      good := good.push { r with lhs, rhs := rhs', cond, label := r.label.map (· ++ "-compl"), uid := 0 }
   return (good, { r with idCond := bad })
 
 /-! ## Module construction -/

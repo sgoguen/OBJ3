@@ -16,6 +16,8 @@ structure Scope where
   sortAlias : List (String × SortId) := []
   /-- module parameters in scope: name to the module expression it stands for -/
   paramSubst : List (String × Array String) := []
+  /-- the module under construction (for sorts used as actual parameters) -/
+  curMod : Option Module := none
   deriving Inhabited
 
 /-- Extra elaboration state not stored in `TopState` (kept separate to
@@ -173,7 +175,7 @@ def renameModule (base : Module) (inner : Array String) : TopM Module := do
       | .term t => Rhs.term (tr t)
       | b => b
     let idCond := r.idCond.map (fun b => b.map (fun (x, t) => (x, tr t)))
-    m ← addRuleToModule m { r with lhs := tr r.lhs, rhs, cond := r.cond.map tr, idCond }
+    m ← addRuleToModule m { r with lhs := tr r.lhs, rhs, cond := r.cond.map tr, idCond, uid := 0 }
   m := m.refresh (← get).env
   let mfinal := m
   modify fun s => { s with env := { s.env with modules := s.env.modules.insert name mfinal } }
@@ -206,6 +208,38 @@ partial def evalModExp (toks0 : Array String) : TopM Module := do
     let base ← evalModExp (toks.extract 0 starIdx)
     let inner := toks.extract (starIdx + 2) (toks.size - 1)
     return ← renameModule base inner
+  -- `NAME is MODEXP` names a module expression
+  if toks.size ≥ 3 && toks[1]! == "is" then
+    let m ← evalModExp (toks.extract 2 toks.size)
+    modify fun s => { s with env := { s.env with modules := s.env.modules.insert toks[0]! m } }
+    return m
+  -- `(M * (...))[args]`: instantiate, then rename
+  if toks.size ≥ 4 && toks[0]! == "(" && toks.back! == "]" then
+    let mut d : Int := 0
+    let mut close := 0
+    for i in [0:toks.size] do
+      if toks[i]! == "(" then d := d + 1
+      if toks[i]! == ")" then
+        d := d - 1
+        if d == 0 then
+          close := i
+          break
+    if close > 0 && toks[close+1]? == some "[" then
+      let inner := toks.extract 1 close
+      let args := splitTop (toks.extract (close+2) (toks.size - 1)) ","
+      match findRenameStar inner with
+      | some si =>
+        let base := inner.extract 0 si
+        let ren := inner.extract (si + 2) (inner.size - 1)
+        match base.toList with
+        | [nm] =>
+          let inst ← instantiate nm args
+          return ← renameModule inst ren
+        | _ => throw (IO.userError s!"bad module expression: {tokStr toks}")
+      | none =>
+        match stripParens inner with
+        | [nm] => return ← instantiate nm args
+        | _ => throw (IO.userError s!"bad module expression: {tokStr toks}")
   match toks.toList with
   | [name] =>
     match ← getModule? name with
@@ -223,6 +257,16 @@ partial def instantiate (name : String) (args0 : Array (Array String)) : TopM Mo
   let args := args0.map fun a => a.foldl (fun acc t => match sc0.paramSubst.find? (·.1 == t) with
       | some (_, r) => acc ++ r
       | none => acc.push t) #[]
+  -- a sort of the module under construction may be an actual parameter
+  let args ← args.mapM fun a => do
+    if a.size == 1 && (← getModule? a[0]!).isNone && !(← get).views.contains a[0]! then
+      match sc0.curMod with
+      | some cm =>
+        match findSortIn (← get).env cm a[0]! with
+        | some sid => pure #["%sort:" ++ toString sid]
+        | none => pure a
+      | none => pure a
+    else pure a
   let some tmpl := (← get).templates.get? name
     | throw (IO.userError s!"undefined parameterized module: {name}")
   if tmpl.params.size != args.size then
@@ -355,6 +399,12 @@ partial def resolveView (th : Module) (arg : Array String) :
     let some vt := (← get).templates.get? ("%view:" ++ v.name)
       | defaultView th target
     viewBody th target (vt.body.map (·.text))
+  else if arg.size == 1 && arg[0]!.startsWith "%sort:" then
+    let sid := (arg[0]!.drop 6).toNat!
+    let some cm := (← scopeRef.get).curMod | throw (IO.userError "sort actual outside a module")
+    let target := { cm with principal := some sid, name := cm.name ++ "%" ++ toString sid }
+    let sm := thSorts.toList.map (fun s => (env.sorts[s]!.name, sid))
+    return (target, sm, [])
   else
     let target ← evalModExp arg
     let _ := thSorts
@@ -482,6 +532,7 @@ partial def elabItem (m0 : Module) (tok : Token) : TopM Module := do
     then ensureBool m0 else pure m0
   let env := (← get).env
   let _ ← nextTok
+  scopeRef.modify fun sc => { sc with curMod := some m }
   match t with
   | "pr" | "protecting" | "ex" | "extending" | "us" | "using" | "inc" | "including" =>
     let me ← readUntilDot
@@ -491,8 +542,10 @@ partial def elabItem (m0 : Module) (tok : Token) : TopM Module := do
     let names ← readUntilDot
     let mut m := m
     for n in names do
+      let envNow := (← get).env
+      let hadOwn := m.sorts.any (fun x => envNow.sorts[x]!.module == m.name)
       m ← addSort m n
-      if m.principal.isNone then
+      if m.principal.isNone || !hadOwn then
         m := { m with principal := m.sorts.back? }
     return m.refresh (← get).env
   | "psort" | "principal-sort" =>
@@ -941,7 +994,7 @@ partial def command (tok : Token) : TopM Bool := do
   | "parse" =>
     let _ ← nextTok
     let _ ← readUntilDot
-  | "cd" | "ls" | "pwd" =>
+  | "rl" | "red-loop" | "cd" | "ls" | "pwd" =>
     let _ ← nextTok
     let _ ← readLineRest tok
   | _ =>

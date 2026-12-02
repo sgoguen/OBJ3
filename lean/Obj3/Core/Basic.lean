@@ -173,6 +173,7 @@ structure Rule where
   idCond : List (List (String × Term)) := []
   kind : String := ""          -- "", "ident", "idem", "retract"
   origin : String := ""        -- module that declared the rule
+  uid : Nat := 0
   deriving Inhabited
 
 structure Module where
