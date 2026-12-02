@@ -8,6 +8,7 @@
   copy-and-rename machinery in `modexp/` for the cases the examples use.
 -/
 import Obj3.Front.Top
+import Obj3.Cert.Export
 
 namespace Obj3
 
@@ -867,14 +868,25 @@ def doReduce : TopM Unit := do
     let t ← convertWithRetracts m pt.term
     let c : Ctx := { env := (← get).env, mod := m }
     out s!"reduce in {m.name} : {printTerm c pt.term}"
-    let (res, st) := reduceTerm c builtinTable t (← get).traceSteps
-    for stp in st.steps do
+    let certify := (← get).certify
+    let (res, st) := reduceTerm c builtinTable t ((← get).traceSteps || certify)
+    if (← get).traceSteps then
+     for stp in st.steps do
       let lbl := (m.rules[stp.rule]?.bind (·.label)).getD (toString stp.rule)
       out s!"  [{lbl}] {printTerm c stp.redex} ---> {printTerm c stp.contractum}"
     match res with
     | .ok nf =>
       out s!"rewrites: {st.rewrites}"
       out s!"result {c.sortName nf.sort}: {printTerm c nf}"
+      if certify then
+        let nsteps := st.steps.size + st.conds.foldl (· + ·.steps.size) 0
+        if nsteps > 20000 then out s!"certificate: skipped ({nsteps} steps)"
+        else match exportCert c t nf st with
+          | .error e => out s!"certificate: not produced ({e})"
+          | .ok (S, E, cert) =>
+            if Cert.check S E cert then
+              out s!"certificate: checked ({cert.steps.length} steps, {cert.conds.length} conditions, {cert.trusted.length} trusted built-in equations)"
+            else out "certificate: REJECTED"
       modify fun s => { s with lastTerm := some (nf, m.name) }
     | .error e =>
       out s!"Error: {e} (after {st.rewrites} rewrites)"

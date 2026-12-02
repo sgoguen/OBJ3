@@ -57,6 +57,7 @@ structure TopState where
   retracts : Std.HashMap (SortId × SortId) OpId := {}
   showRewrites : Bool := true
   traceSteps : Bool := false
+  certify : Bool := false
   quiet : Bool := false
   /-- results of reductions, for the regression harness -/
   results : Array String := #[]
