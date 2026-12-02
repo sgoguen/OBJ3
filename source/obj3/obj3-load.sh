@@ -45,6 +45,7 @@
 #
 
 source obj3-config.sh
+mkdir -p ../../bin
 
 $lisp_compiler << \tio
 

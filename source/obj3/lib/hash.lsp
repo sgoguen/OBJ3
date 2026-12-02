@@ -43,25 +43,17 @@
 (defun hashequal (x) (sxhash x))
 
 #+GCL
-(defCfun "static object hasheql(x) object x;" :int
-  " Creturn(make_fixnum(hasheq(x)));")
-
-#+GCL
-(defentry hasheql (object) (object hasheql))
-
-#+GCL
-;; Addresses are typically multiples of 4; so this is not a very good
+;; Addresses are typically multiples of 8; so this is not a very good
 ;; hash function in itself
-(defCfun "static object hasheq(x) object x;" :int
-  " Creturn(make_fixnum(((((int)x) & 0x7fffffff)+3)>>3));")
-
-#+GCL
-(defentry hasheq (object) (object hasheq))
+(defun hasheq (object) (ash (+ (logand (addr_of object) #x7fffffff) 3) -3))
 
 #+(or LUCID CMU CLISP)
 (defun hasheq (object) (truncate (addr_of object) 4))
 
-#+(or LUCID CMU CLISP)
+;; addr_of is already a stable small integer under SBCL.
+#+SBCL
+(defun hasheq (object) (addr_of object))
+
 ;; This is only an approximation.
 (defun hasheql (object)
   (if (integerp object) object
@@ -70,7 +62,6 @@
           (if (characterp object) (char-int object)
               (hasheq object)))))
 
-#+(or LUCID CMU CLISP)
 ;; This is written for a 32 bit machine.
 (defun hasheqlnumber (n)
   (if (integerp n) n
@@ -78,8 +69,8 @@
           (multiple-value-bind (fr exp sgn) (decode-float n) (declare (ignore sgn))
                                (hash-comb
                                 (if (minusp n)
-                                    (- (fround (* fr 1000000000)))
-                                    (fround (* fr 1000000000)))
+                                    (- (round (* fr 1000000000)))
+                                    (round (* fr 1000000000)))
                                 exp))
           (if (rationalp n)
               (hash-comb (hasheqlnumber (numerator n)) (hasheqlnumber (denominator n)))

@@ -43,11 +43,20 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 #+GCL
-(defCfun "static object addr_of(x) object x;" :int
-  " Creturn(make_fixnum((int)x));")
+(defun addr_of (x) (si:address x))
 
-#+GCL
-(defentry addr_of (object) (object addr_of))
+;; SBCL has a moving garbage collector, so a raw address is not stable.
+;; Hand out a stable, unique number per object instead.
+#+SBCL
+(defvar *obj3-object-ids*
+  (make-hash-table :test 'eq :weakness :key :synchronized nil))
+#+SBCL
+(defvar *obj3-next-object-id* 0)
+#+SBCL
+(defun addr_of (x)
+  (or (gethash x *obj3-object-ids*)
+      (setf (gethash x *obj3-object-ids*)
+            (incf *obj3-next-object-id*))))
 
 #+LUCID
 (defun addr_of (x) (sys:%pointer x))

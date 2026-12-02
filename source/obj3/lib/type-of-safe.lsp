@@ -42,44 +42,35 @@
 ;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-#+GCL (defun type-of-safe (x)
-        (declare (ignore x))
-        t)
+;; The old GCL version used a C helper that cast pointers to int; on a
+;; modern 64-bit GCL that is unsafe, so all implementations now use the
+;; portable definitions.
 
-#+GCL (defun is-illegal-type (x)
-        (declare (ignore x))
-        nil)
+(defun is-illegal-type (x) (declare (ignore x)) nil)
 
-#+GCL (defCfun "object typecodesafe(x) object x;" :int
-        "Creturn(make_fixnum(type_of(x)));")
+#+GCL
+(defun type-of-safe (x) (type-of x))
 
-#+GCL (defentry typecodesafe (object) (object typecodesafe))
-
-#+GCL (defvar typecode-start 0)
-
-#+GCL (defvar typecode-end 21)
-
-#+GCL (defvar typecode-names 
-        '(cons fixnum bignum ratio shortfloat
-          longfloat complex character symbol package
-          hashtable array vector string bitvector
-          structure stream random readtable pathname
-          cfun cclosure spice end contiguous
-          relocatable other))
-
-;; @review kiniry 25 Sept 2003 - What are there two declarations of
-;; is-illegal-type and type-of-safe for GCL?
-
-#+GCL (defun is-illegal-type (x)
-        (let ((code (typecodesafe x)))
-          (not (and (<= typecode-start code) (<= code typecode-end)))))
-
-#+GCL (defun type-of-safe (x)
-        (let ((code (typecodesafe x)))
-          (if (and (<= typecode-start code) (<= code typecode-end))
-              (nth code typecode-names)
-              'illegal)))
-
-#+(or LUCID CMU CLISP) (defun is-illegal-type (x) (declare (ignore x)) nil)
-
-#+(or LUCID CMU CLISP) (defun type-of-safe (x) (type-of x))
+;; OBJ3 dispatches on the result of type-of (e.g. in print$name), and
+;; was written against GCL, whose type-of returns simple names.  Other
+;; Lisps return compound type specifiers such as (INTEGER 0 99) or
+;; (SIMPLE-ARRAY CHARACTER (3)), so map them to the GCL names.
+#-GCL
+(defun type-of-safe (x)
+  (typecase x
+    (keyword 'keyword)
+    (symbol 'symbol)
+    (fixnum 'fixnum)
+    (bignum 'bignum)
+    (ratio 'ratio)
+    (short-float 'short-float)
+    (single-float 'short-float)
+    (float 'long-float)
+    (complex 'complex)
+    (standard-char 'standard-char)
+    (character 'character)
+    (string 'string)
+    (cons 'cons)
+    (simple-vector 'vector)
+    (t (let ((ty (type-of x)))
+         (if (consp ty) (car ty) ty)))))

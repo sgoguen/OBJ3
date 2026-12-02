@@ -563,7 +563,7 @@
 
     ; spawn sub process
     (if (not (equal
-              #+GCL (system run-cmd-line)
+              #+(or GCL SBCL) (system run-cmd-line)
               #+(or CMU CLISP) (ext:run-program run-cmd-line nil)
               0))
       (obj3-to-top))

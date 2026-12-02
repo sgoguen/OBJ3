@@ -137,7 +137,7 @@
 
       ; start the process
       (if (not (equal
-                #+GCL (system trimcc-cmd-line)
+                #+(or GCL SBCL) (system trimcc-cmd-line)
                 #+(or CMU CLISP) (ext:run-program trimcc-cmd-line nil)
                 0))
         (obj3-to-top)
@@ -300,6 +300,7 @@
        ((equal '("gc") dat)
 	#+GCL (gbc t)
 	#+(or LUCID CMU CLISP) (gc)
+	#+SBCL (sb-ext:gc :full t)
 	)
        ((equal '("clear" "memo") dat) (memo-clean))
        ((equal "save" (car dat)) (obj3_save_status (cdr dat)))

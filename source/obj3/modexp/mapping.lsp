@@ -560,7 +560,12 @@
                 (if val (cdr val)
                     tm))
               ;; @todo kiniry 25 Sept 2003 - Should CLISP use the latter?
-              #-CMU tm
+              #-(or CMU SBCL) tm
+              #+SBCL (let ((lam (obj3-lambda-of tm)))
+                       (if lam
+                           (make_function
+                            (mapping$recreate_bi_term module sortmap modmap lam))
+                           tm))
               #+CMU (if (and (typep tm 'function)
                              (function-lambda-expression tm))
                         (make_function

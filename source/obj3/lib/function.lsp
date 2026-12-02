@@ -41,8 +41,29 @@
 ;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+;; SBCL cannot funcall a list, so built-in right hand sides are compiled
+;; into real functions.  OBJ3 also prints and rewrites these lambda
+;; expressions, so the source of each one is kept in a weak table.
+#+SBCL
+(defvar *obj3-function-sources*
+  (make-hash-table :test 'eq :weakness :key))
+
+#+SBCL
+(defun obj3-lambda-of (fcn)
+  (and (functionp fcn) (values (gethash fcn *obj3-function-sources*))))
+
+#+SBCL
+(defun obj3-compile-lambda (lmbd)
+  (let ((fn (let ((sb-ext:*evaluator-mode* :compile)
+                  (*error-output* (make-broadcast-stream)))
+              (handler-bind ((warning #'muffle-warning))
+                (compile nil lmbd)))))
+    (setf (gethash fn *obj3-function-sources*) lmbd)
+    fn))
+
 ; These next two are used in module_eval.lsp for built-in RHSs.
 (defun make_function (lmbd)
+  #+SBCL (if (functionp lmbd) lmbd (obj3-compile-lambda lmbd))
   #+GCL lmbd
   #+LUCID lmbd
   #+CLISP lmbd
@@ -58,6 +79,7 @@
   #+GCL fcn
   #+LUCID fcn
   #+CLISP (function-lambda-expression fcn)
+  #+SBCL (if (consp fcn) fcn (or (obj3-lambda-of fcn) fcn))
   #+CMU (if (consp fcn) fcn
 	  (let ((val (function-lambda-expression fcn)))
 	    (if val val fcn)))
@@ -80,6 +102,10 @@
   (eval:make-interpreted-function
    `(lambda ,args (block ,name ,@body))))
 
+#+SBCL
+(defun function-build (name args body)
+  (obj3-compile-lambda `(lambda ,args (block ,name ,@body))))
+
 #+CLISP
 (defun function-build (name args body)
   (eval `(defun ,name ,args ,body)))
@@ -96,6 +122,11 @@
   (if (symbolp x) (and (fboundp x) (is-compiled (symbol-function x)))
     (zerop (logand (sys:procedure-ref x sys:procedure-flags)
 		   lucid:procedure-is-interpreted-bit))))
+
+#+SBCL
+(defun is-compiled (x)
+  (if (symbolp x) (and (fboundp x) (is-compiled (symbol-function x)))
+    (not (obj3-lambda-of x))))
 
 #+CMU
 (defun is-compiled (x)
@@ -123,6 +154,12 @@
   (if (symbolp x) (function-code (symbol-function x))
     (sys:procedure-ref x sys:procedure-symbol)))
 
+#+SBCL
+(defun function-code (x)
+  (if (symbolp x)
+    (function-code (symbol-function x))
+    (obj3-lambda-of x)))
+
 #+CMU
 (defun function-code (x)
   (if (symbolp x)
@@ -147,7 +184,7 @@
   (if (symbolp x) (function-body (symbol-function x))
     (cdddr (sys:procedure-ref x sys:procedure-symbol))))
 
-#+CMU
+#+(or CMU SBCL)
 (defun function-body (x)
   (if (symbolp x) (function-body (symbol-function x))
     (cddr (caddr (function-code x)))))
@@ -171,7 +208,7 @@
     (if res res
       (break "function-args"))))
 
-#+CMU
+#+(or CMU SBCL)
 (defun function-args (defn)
   (let ((code (function-code defn)))
     (if (and (consp code) (eq 'lambda (car code)))
