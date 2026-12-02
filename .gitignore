@@ -7,3 +7,5 @@ source/obj3/**/*.o
 source/obj3/**/*.c
 source/obj3/**/*.h
 source/obj3/**/*.data
+lean/.lake/
+lean/tests/out/

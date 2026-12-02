@@ -1,0 +1,785 @@
+/-
+  Module bodies, module expressions (including instantiation of
+  parameterized modules), views, and the command loop.
+
+  Parameterized modules are kept as templates (their token range) and
+  re-elaborated for each instance, with the parameter's sorts and
+  operators bound by the view.  This replaces the Lisp code's
+  copy-and-rename machinery in `modexp/` for the cases the examples use.
+-/
+import Obj3.Front.Top
+
+namespace Obj3
+
+structure Scope where
+  /-- sort name aliases (parameter sorts bound by a view) -/
+  sortAlias : List (String × SortId) := []
+  /-- module parameters in scope: name to the module expression it stands for -/
+  paramSubst : List (String × Array String) := []
+  deriving Inhabited
+
+/-- Extra elaboration state not stored in `TopState` (kept separate to
+    stay close to the Lisp structure). -/
+initialize scopeRef : IO.Ref Scope ← IO.mkRef {}
+
+def findSort (m : Module) (name : String) : TopM (Option SortId) := do
+  let sc ← scopeRef.get
+  match sc.sortAlias.find? (·.1 == name) with
+  | some (_, s) => return some s
+  | none => return findSortIn (← get).env m name
+
+def findSort! (m : Module) (name : String) : TopM SortId := do
+  match ← findSort m name with
+  | some s => return s
+  | none =>
+    warn s!"Warning: sort not defined: {name}"
+    throw (IO.userError s!"sort not defined: {name}")
+
+def tokenizeStr (s : String) : Array String := (tokenize s).map (·.text)
+
+/-- Import BOOL unless the module already has the sort Bool
+    (`mod_eval$$include_BOOL`). -/
+def ensureBool (m : Module) : TopM Module := do
+  let s ← get
+  if !s.includeBool then return m
+  if m.sorts.any (fun x => s.env.sorts[x]!.name == "Bool" && s.env.sorts[x]!.module == "TRUTH-VALUE") then
+    return m
+  match s.env.modules.get? "BOOL" with
+  | some b => return (← importInto m b "protecting").refresh (← get).env
+  | none => return m
+
+/-! ## Module expressions -/
+
+/-- Split a token list at top-level occurrences of `sep`. -/
+def splitTop (toks : Array String) (sep : String) : Array (Array String) := Id.run do
+  let mut res := #[]
+  let mut cur := #[]
+  let mut depth : Int := 0
+  let mut vdepth : Int := 0
+  for t in toks do
+    if t == "(" || t == "[" then depth := depth + 1
+    if t == ")" || t == "]" then depth := depth - 1
+    if t == "view" then vdepth := vdepth + 1
+    if t == "endv" then vdepth := vdepth - 1
+    if t == sep && depth == 0 && vdepth == 0 then
+      res := res.push cur
+      cur := #[]
+    else cur := cur.push t
+  return res.push cur
+
+mutual
+
+partial def evalModExp (toks0 : Array String) : TopM Module := do
+  let sc ← scopeRef.get
+  let toks0 := if sc.paramSubst.isEmpty then toks0 else
+    toks0.foldl (fun acc t => match sc.paramSubst.find? (·.1 == t) with
+      | some (_, r) => acc ++ r
+      | none => acc.push t) #[]
+  let toks := (stripParens toks0).toArray
+  let parts := splitTop toks "+"
+  if parts.size > 1 then
+    -- sum: a module importing all parts
+    let name := " + ".intercalate (parts.toList.map tokStr)
+    if let some m ← getModule? name then return m
+    let mut m ← newModule name "obj"
+    for p in parts do
+      let pm ← evalModExp p
+      m ← importInto m pm "protecting"
+    m ← finalizeModule m
+    let s ← get
+    set { s with env := { s.env with modules := s.env.modules.insert name m } }
+    return m
+  -- renaming `M * (...)` is not supported yet
+  if toks.contains "*" then
+    throw (IO.userError s!"module renaming not supported yet: {tokStr toks}")
+  match toks.toList with
+  | [name] =>
+    match ← getModule? name with
+    | some m => return m
+    | none => throw (IO.userError s!"undefined module: {name}")
+  | name :: "[" :: rest =>
+    let argToks := (rest.toArray.extract 0 (rest.length - 1))
+    if rest.getLast? != some "]" then throw (IO.userError s!"bad module expression {tokStr toks}")
+    instantiate name (splitTop argToks ",")
+  | _ => throw (IO.userError s!"bad module expression: {tokStr toks}")
+
+/-- Instantiate a parameterized module template with actual arguments. -/
+partial def instantiate (name : String) (args0 : Array (Array String)) : TopM Module := do
+  let sc0 ← scopeRef.get
+  let args := args0.map fun a => a.foldl (fun acc t => match sc0.paramSubst.find? (·.1 == t) with
+      | some (_, r) => acc ++ r
+      | none => acc.push t) #[]
+  let some tmpl := (← get).templates.get? name
+    | throw (IO.userError s!"undefined parameterized module: {name}")
+  if tmpl.params.size != args.size then
+    throw (IO.userError s!"wrong number of parameters for {name}")
+  let instName := name ++ "[" ++ ", ".intercalate (args.toList.map tokStr) ++ "]"
+  if let some m ← getModule? instName then return m
+  -- bind each parameter
+  let mut bindings : Array (String × Module × List (String × SortId) × List (String × (Array String × Term))) := #[]
+  for i in [0:args.size] do
+    let (pname, thName) := tmpl.params[i]!
+    let th ← evalModExp (tokenizeStr thName)
+    let (actual, sortMap, opMap) ← resolveView th args[i]!
+    bindings := bindings.push (pname, actual, sortMap, opMap)
+  -- elaborate the body under the bindings
+  let saved := (← get).input
+  let savedScope ← scopeRef.get
+  let s ← get
+  set { s with input := { src := tmpl.src, toks := tmpl.body, pos := 0 } }
+  let mut m ← newModule instName tmpl.kind
+  let mut aliases : List (String × SortId) := []
+  for (pname, actual, sortMap, opMap) in bindings do
+    m ← importInto m actual "protecting"
+    for (sn, sid) in sortMap do
+      aliases := (sn, sid) :: (sn ++ "." ++ pname, sid) :: aliases
+    -- operator aliases for renamed theory operators
+    for (key, (vs, target)) in opMap do
+      let env := (← get).env
+      -- find the theory operator by key among the theory's ops
+      let thOps := (← evalModExp (tokenizeStr (tmpl.params.find? (·.1 == pname)).get!.2)).ops
+      for o in thOps do
+        let info := env.ops[o]!
+        if info.nameKey == key then
+          let arity := info.arity.map (fun s =>
+            match sortMap.find? (·.1 == env.sorts[s]!.name) with
+            | some (_, s') => s'
+            | none => s)
+          let coar := match sortMap.find? (·.1 == env.sorts[info.coarity]!.name) with
+            | some (_, s') => s'
+            | none => info.coarity
+          let o' := env.ops.size
+          let s ← get
+          let newInfo : OpInfo := { info with arity := arity, coarity := coar }
+          let newInfo := { newInfo with aliasOf := some (vs, target), assoc := false, comm := false, idElem := none }
+          let newInfo := { newInfo with module := instName }
+          set { s with env := { s.env with ops := s.env.ops.push newInfo } }
+          m := { m with ops := m.ops.push o' }
+  let substs : List (String × Array String) := (List.range args.size).map fun i =>
+    (tmpl.params[i]!.1, args[i]!)
+  scopeRef.set { sortAlias := aliases ++ savedScope.sortAlias, paramSubst := substs }
+  let result ← try
+      let mb ← elabBody m
+      pure (some mb)
+    catch e =>
+      warn s!"Error: in instance {instName}: {e}"
+      pure none
+  scopeRef.set savedScope
+  let s ← get
+  set { s with input := saved }
+  match result with
+  | some m1 =>
+    let m2 ← finalizeModule (← ensureBool m1)
+    let s ← get
+    set { s with env := { s.env with modules := s.env.modules.insert instName m2 } }
+    return m2
+  | none => throw (IO.userError s!"cannot instantiate {instName}")
+
+/-- Resolve an actual parameter: a module (default view), a view name,
+    or an inline `view to M is ... endv`.  Returns the actual module, the
+    sort map and the operator map (theory op key to vars and target). -/
+partial def resolveView (th : Module) (arg : Array String) :
+    TopM (Module × List (String × SortId) × List (String × (Array String × Term))) := do
+  let env := (← get).env
+  let thSorts := th.sorts.filter (fun s => env.sorts[s]!.module == th.name)
+  if arg.size ≥ 1 && arg[0]! == "view" then
+    -- inline view: view to M is ... endv
+    let toIdx := arg.findIdx? (· == "to")
+    let isIdx := arg.findIdx? (· == "is")
+    match toIdx, isIdx with
+    | some ti, some ii =>
+      let target ← evalModExp (arg.extract (ti+1) ii)
+      let body := arg.extract (ii+1) (arg.size - 1)
+      viewBody th target body
+    | some ti, none =>
+      let target ← evalModExp (arg.extract (ti+1) (arg.size - 1))
+      defaultView th target
+    | _, _ => throw (IO.userError "bad view")
+  else if arg.size == 1 && (← get).views.contains arg[0]! then
+    let v := (← get).views.get! arg[0]!
+    let target ← evalModExp (tokenizeStr v.toMod)
+    let some vt := (← get).templates.get? ("%view:" ++ v.name)
+      | defaultView th target
+    viewBody th target (vt.body.map (·.text))
+  else
+    let target ← evalModExp arg
+    let _ := thSorts
+    defaultView th target
+
+partial def defaultView (th : Module) (target : Module) :
+    TopM (Module × List (String × SortId) × List (String × (Array String × Term))) := do
+  let env := (← get).env
+  let thSorts := th.sorts.filter (fun s => env.sorts[s]!.module == th.name)
+  let mut sm : List (String × SortId) := []
+  for s in thSorts do
+    let n := env.sorts[s]!.name
+    let byName := target.sorts.find? (fun t => env.sorts[t]!.name == n)
+    let tgt := match byName with
+      | some t => t
+      | none => target.principal.getD (target.sorts.back?.getD 0)
+    sm := (n, tgt) :: sm
+  return (target, sm, [])
+
+partial def viewBody (th : Module) (target : Module) (body : Array String) :
+    TopM (Module × List (String × SortId) × List (String × (Array String × Term))) := do
+  let env := (← get).env
+  let (_, sm0, _) ← defaultView th target
+  let mut sm := sm0
+  let mut om : List (String × (Array String × Term)) := []
+  let mut vars : List (String × String) := []   -- var name, theory sort name
+  let items := splitTop body "."
+  for it in items do
+    if it.isEmpty then continue
+    match it[0]! with
+    | "sort" =>
+      -- sort A to B
+      match it.findIdx? (· == "to") with
+      | some ti =>
+        let a := tokStr (it.extract 1 ti)
+        let b := tokStr (it.extract (ti+1) it.size)
+        match findSortIn env target b with
+        | some sb => sm := (a, sb) :: (sm.filter (·.1 != a))
+        | none => throw (IO.userError s!"view: sort not found {b}")
+      | none => pure ()
+    | "var" | "vars" =>
+      match it.findIdx? (· == ":") with
+      | some ci =>
+        for v in (it.extract 1 ci) do vars := (v, tokStr (it.extract (ci+1) it.size)) :: vars
+      | none => pure ()
+    | "op" =>
+      match it.findIdx? (· == "to") with
+      | some ti =>
+        let lhs := it.extract 1 ti
+        let rhs := it.extract (ti+1) it.size
+        -- theory side: parse in the theory with view variables
+        let thVars ← vars.filterMapM (fun (v, sn) => do
+          return (findSortIn env th sn).map (v, ·))
+        let lps ← parseTerm th lhs none thVars
+        match lps[0]? with
+        | some (PT.mk (.app o args _ _) _) =>
+          let key := env.ops[o]!.nameKey
+          let vs := args.filterMap (fun a => match a with | .var x _ => some x | _ => none)
+          -- target side: variables get the mapped sorts
+          let tVars := thVars.map (fun (v, s) =>
+            match sm.find? (·.1 == env.sorts[s]!.name) with
+            | some (_, s') => (v, s')
+            | none => (v, s))
+          let rps ← parseTerm target rhs none tVars
+          match rps[0]? with
+          | some rp =>
+            let t ← convertWithRetracts target rp.term
+            om := (key, (vs, t)) :: om
+          | none =>
+            -- op name to op name
+            let tops ← parseTerm target (rhs ++ #["(", ")"]) none []
+            let _ := tops
+            throw (IO.userError s!"view: cannot parse {tokStr rhs}")
+        | _ =>
+          -- op names: `op _<_ to _lt_`
+          let lname := stripParens lhs
+          let rname := stripParens rhs
+          let thOp := th.ops.find? (fun o => env.ops[o]!.name == lname)
+          let tgOp := target.ops.find? (fun o => env.ops[o]!.name == rname)
+          match thOp, tgOp with
+          | some o, some o2 =>
+            let info := env.ops[o]!
+            let vs := (List.range info.arity.size).toArray.map (fun i => s!"%v{i}")
+            let args := (List.range info.arity.size).toArray.map (fun i =>
+              Term.var s!"%v{i}" env.ops[o2]!.arity[i]!)
+            om := (info.nameKey, (vs, .app o2 args env.ops[o2]!.coarity false)) :: om
+          | _, _ => throw (IO.userError s!"view: operator not found {tokStr lhs}")
+      | none => pure ()
+    | _ => pure ()
+  return (target, sm, om)
+
+/-- Elaborate module items until `endo`/`endth`/`jbo`/`ht`. -/
+partial def elabBody (m : Module) : TopM Module := do
+  let mut m := m
+  repeat
+    let some tok ← curToken? | break
+    let t := tok.text
+    if t == "endo" || t == "endth" || t == "jbo" || t == "ht" then
+      let _ ← nextTok
+      break
+    let before := (← get).input.pos
+    try
+      m ← elabItem m tok
+    catch e =>
+      warn s!"Error: {e}"
+      -- skip the rest of the item
+      let s ← get
+      if s.input.pos == before then
+        set { s with input := { s.input with pos := before + 1 } }
+      let _ ← readUntilDot
+  return m
+
+/-- One module item (also used at top level for an open module). -/
+partial def elabItem (m0 : Module) (tok : Token) : TopM Module := do
+  let t := tok.text
+  let m ← if ["op","ops","let","var","vars","vars-of","subsort","subsorts","eq","cq","ceq","bq","beq","cbq"].contains t
+    then ensureBool m0 else pure m0
+  let env := (← get).env
+  let _ ← nextTok
+  match t with
+  | "pr" | "protecting" | "ex" | "extending" | "us" | "using" | "inc" | "including" =>
+    let me ← readUntilDot
+    let imp ← evalModExp me
+    importInto m imp t
+  | "sort" | "sorts" =>
+    let names ← readUntilDot
+    let mut m := m
+    for n in names do
+      m ← addSort m n
+      if m.principal.isNone then
+        m := { m with principal := m.sorts.back? }
+    return m.refresh (← get).env
+  | "psort" | "principal-sort" =>
+    let names ← readUntilDot
+    match names[0]? with
+    | some n => return { m with principal := ← findSort m n }
+    | none => return m
+  | "bsort" =>
+    let some n ← nextTok | return m
+    skipSexp
+    let _ ← readUntilDot
+    let mut m ← addSort m n
+    let sid := m.sorts.back!
+    let key := if m.name == "QID" then "QId" else n
+    let s ← get
+    set { s with env := { s.env with builtinSorts := s.env.builtinSorts.insert key sid } }
+    m := { m with builtins := m.builtins.push key }
+    if m.principal.isNone then m := { m with principal := some sid }
+    return m.refresh (← get).env
+  | "subsort" | "subsorts" =>
+    let toks ← readUntilDot
+    let groups := splitTop toks "<"
+    let mut m := m
+    let mut sortsG : Array (Array SortId) := #[]
+    for g in groups do
+      let mut ss := #[]
+      for n in g do ss := ss.push (← findSort! m n)
+      sortsG := sortsG.push ss
+    for i in [0:sortsG.size - 1] do
+      for a in sortsG[i]! do
+        for b in sortsG[i+1]! do
+          if !m.subs.contains (a, b) then m := { m with subs := m.subs.push (a, b) }
+    return m.refresh (← get).env
+  | "op" | "ops" =>
+    let nameToks ← readUntil [":"]
+    expectTok ":"
+    let arityToks ← readUntil ["->"]
+    expectTok "->"
+    let some coarT ← nextTok | return m
+    let attrs ← if (← peekTok) == some "[" then readAttrs else pure {}
+    let _ ← readUntilDot
+    let arity ← arityToks.mapM (findSort! m)
+    let coar ← findSort! m coarT
+    let names := if t == "op" then [stripParens nameToks] else splitOpNames nameToks
+    let mut m := m
+    for nm in names do
+      m ← declareOp m nm arity coar attrs
+    return m.refresh (← get).env
+  | "var" | "vars" =>
+    let names ← readUntil [":"]
+    expectTok ":"
+    let st ← readUntilDot
+    let s ← findSort! m (tokStr st)
+    return { m with vars := names.foldl (fun acc n => acc.insert n s) m.vars }
+  | "let" =>
+    let some name ← nextTok | return m
+    let mut sortT : Option String := none
+    if (← peekTok) == some ":" then
+      let _ ← nextTok
+      sortT ← nextTok
+    expectTok "="
+    let body ← readUntilDot
+    let m := m.refresh env
+    let ps ← parseTerm m body
+    match ps[0]? with
+    | none =>
+      warn s!"Error: no parse for let {name}"
+      return m
+    | some pt =>
+      let rhs ← convertWithRetracts m pt.term
+      let srt ← match sortT with
+        | some st => findSort! m st
+        | none => pure rhs.sort
+      let mut m ← declareOp m [name] #[] srt {}
+      let o := m.ops.back!
+      m := m.refresh (← get).env
+      addRuleToModule m { lhs := .app o #[] srt false, rhs := .term rhs, origin := m.name }
+  | "eq" | "cq" | "ceq" =>
+    let all ← readUntilDot
+    let m := m.refresh env
+    let eqIdx := (splitTop all "=")
+    if eqIdx.size < 2 then
+      warn s!"Error: bad equation: {tokStr all}"
+      return m
+    let lhsT := eqIdx[0]!
+    let restT := (all.extract (lhsT.size + 1) all.size)
+    let (rhsT, condT) :=
+      if t == "eq" then (restT, none)
+      else
+        let parts := splitTop restT "if"
+        if parts.size ≥ 2 then (parts[0]!, some (restT.extract (parts[0]!.size + 1) restT.size))
+        else (restT, none)
+    let lbl := (← get).labels
+    modify fun s => { s with labels := [] }
+    match ← parseEquation m lhsT rhsT condT with
+    | some (lhs, rhs, cond) =>
+      addRuleToModule m { lhs, rhs := .term rhs, cond, label := lbl.head?, origin := m.name }
+    | none => return m
+  | "bq" | "beq" | "cbq" | "cbeq" =>
+    -- built-in equation: left side is OBJ, right side Lisp (replaced natively)
+    let lhsT ← readUntil ["="]
+    expectTok "="
+    skipSexp
+    let rest ← readUntilDot
+    let m := m.refresh env
+    let ps ← parseTerm m lhsT
+    match ps[0]? with
+    | some pt =>
+      let lhs ← convertWithRetracts m pt.term
+      let key := match lhs with
+        | .app o _ _ _ => m.name ++ ":" ++ "".intercalate (env.ops[o]!.name)
+        | _ => ""
+      let _ := rest
+      if (Builtin.lookup key).isNone then
+        warn s!"Warning: no native built-in for {key}"
+        return m
+      addRuleToModule m { lhs, rhs := .builtin key, origin := m.name }
+    | none =>
+      warn s!"Error: no parse for built-in equation {tokStr lhsT}"
+      return m
+  | "[" =>
+    let lbl ← readUntil ["]"]
+    expectTok "]"
+    modify fun s => { s with labels := lbl.toList }
+    return m
+  | "---" | "***" =>
+    let _ ← skipComment tok
+    return m
+  | "--->" | "***>" =>
+    let txt ← skipComment tok
+    out (t ++ txt)
+    return m
+  | "ev" | "eval" =>
+    skipSexp
+    return m
+  | "parse" =>
+    let _ ← readUntilDot
+    return m
+  | "vars-of" =>
+    let me ← readUntilDot
+    let srcs ← if me.isEmpty then
+        m.imports.toList.filterMapM (fun (_, n) => getModule? n)
+      else do pure [← evalModExp me]
+    let mut vs := m.vars
+    for sm in srcs do
+      for (x, srt) in sm.vars.toList do vs := vs.insert x srt
+    return { m with vars := vs }
+  | "dfn" | "define" | "as" | "op-as" =>
+    let _ ← readUntilDot
+    warn s!"Warning: '{t}' not supported yet (ignored)"
+    return m
+  | _ =>
+    throw (IO.userError s!"unexpected token in module: {t}")
+
+end
+
+/-! ## Module definition -/
+
+def readParams : TopM (Array (String × String)) := do
+  -- [ X :: TH , Y Z :: TH2 ]
+  expectTok "["
+  let toks ← readUntil ["]"]
+  expectTok "]"
+  let mut res := #[]
+  for part in splitTop toks "," do
+    let part := if part.size > 0 && ["ex","extending","us","using","pr","protecting","inc","including"].contains part[0]! then part.extract 1 part.size else part
+    match part.findIdx? (· == "::") with
+    | some ci =>
+      for n in part.extract 0 ci do
+        res := res.push (n, tokStr (part.extract (ci+1) part.size))
+    | none => pure ()
+  return res
+
+def defineModule (kind : String) : TopM Unit := do
+  let some name ← nextTok | return
+  let params ← if (← peekTok) == some "[" then readParams else pure #[]
+  expectTok "is"
+  out "=========================================="
+  out s!"{kind} {name}"
+  let s ← get
+  if s.env.modules.contains name then warn s!"Warning: redefining module {name}"
+  let startPos := s.input.pos
+  let mut m ← newModule name kind
+  -- parameters: elaborate the theory as a module named after the parameter
+  let savedScope ← scopeRef.get
+  let mut substs : List (String × Array String) := []
+  for (pname, thName) in params do
+    let th ← evalModExp (tokenizeStr thName)
+    let pm ← paramCopy th pname
+    modify fun s => { s with env := { s.env with modules := s.env.modules.insert pm.name pm } }
+    substs := (pname, #[pm.name]) :: substs
+    m ← importInto m pm "protecting"
+  scopeRef.set { savedScope with paramSubst := substs ++ savedScope.paramSubst }
+  try
+    m ← elabBody m
+  finally
+    scopeRef.set savedScope
+  m ← ensureBool m
+  m ← finalizeModule m
+  let s ← get
+  let endPos := s.input.pos
+  let body := s.input.toks.extract startPos endPos
+  let tmpl : Template := { name, kind, params, body, src := s.input.src }
+  set { s with env := { s.env with modules := s.env.modules.insert name m },
+               templates := s.templates.insert name tmpl,
+               cur := some name }
+where
+  /-- A copy of theory `th` whose own sorts and operators belong to the
+      parameter `pname` (re-elaborated from the theory's template). -/
+  paramCopy (th : Module) (pname : String) : TopM Module := do
+    match (← get).templates.get? th.name with
+    | none => return th
+    | some tmpl =>
+      let key := pname ++ "::" ++ th.name ++ "#" ++ toString (← get).nextUid
+      let saved := (← get).input
+      let s ← get
+      set { s with input := { src := tmpl.src, toks := tmpl.body, pos := 0 } }
+      let mut pm ← newModule pname tmpl.kind
+      pm ← elabBody pm
+      pm ← finalizeModule pm
+      let s ← get
+      set { s with input := saved }
+      return { pm with name := key }
+
+def defineView : TopM Unit := do
+  -- view NAME from TH to M is ... endv   |  view NAME of M as TH is ... endv
+  let some name ← nextTok | return
+  let toks ← readUntil ["is", "endv"]
+  let mut fromTh := ""
+  let mut toMod := ""
+  match toks.findIdx? (· == "from"), toks.findIdx? (· == "to") with
+  | some fi, some ti =>
+    fromTh := tokStr (toks.extract (fi+1) ti)
+    toMod := tokStr (toks.extract (ti+1) toks.size)
+  | _, _ =>
+    match toks.findIdx? (· == "of"), toks.findIdx? (· == "as") with
+    | some oi, some ai =>
+      toMod := tokStr (toks.extract (oi+1) ai)
+      fromTh := tokStr (toks.extract (ai+1) toks.size)
+    | _, _ => pure ()
+  out "=========================================="
+  out s!"view {name}"
+  let s ← get
+  let startPos := s.input.pos
+  if (← peekTok) == some "is" then
+    let _ ← nextTok
+    let _ ← readUntil ["endv", "weiv", "endview"]
+  let s ← get
+  let body := s.input.toks.extract (startPos + 1) s.input.pos
+  let _ ← nextTok
+  set { (← get) with
+        views := s.views.insert name { name, fromTh, toMod, sortMap := [], opMap := [] },
+        templates := s.templates.insert ("%view:" ++ name)
+          { name, kind := "view", params := #[], body, src := s.input.src } }
+
+/-! ## Reduction -/
+
+def builtinTable : String → Option BuiltinFn := Builtin.lookup
+
+def currentModule : TopM (Option Module) := do
+  let s ← get
+  if let some m := s.openMod then return some m
+  match s.cur with
+  | some n => getModule? n
+  | none => return none
+
+def doReduce : TopM Unit := do
+  let mut modName : Option (Array String) := none
+  if (← peekTok) == some "in" then
+    let _ ← nextTok
+    let me ← readUntil [":"]
+    expectTok ":"
+    modName := some me
+  let termT ← readUntilDot
+  let m ← match modName with
+    | some me => evalModExp me
+    | none => do
+      match ← currentModule with
+      | some m => pure m
+      | none => throw (IO.userError "no current module")
+  let m := m.refresh (← get).env
+  out "=========================================="
+  let ps ← parseTerm m termT
+  match ps[0]? with
+  | none =>
+    out "No successful parse for the input: "
+    out (tokStr termT)
+    out s!"reduce in {m.name} : err!!({tokStr termT})"
+    out "rewrites: 0"
+    out s!"result Err: err!!({tokStr termT})"
+  | some pt =>
+    let t ← convertWithRetracts m pt.term
+    let c : Ctx := { env := (← get).env, mod := m }
+    out s!"reduce in {m.name} : {printTerm c pt.term}"
+    let (res, st) := reduceTerm c builtinTable t (← get).traceSteps
+    for stp in st.steps do
+      let lbl := (m.rules[stp.rule]?.bind (·.label)).getD (toString stp.rule)
+      out s!"  [{lbl}] {printTerm c stp.redex} ---> {printTerm c stp.contractum}"
+    match res with
+    | .ok nf =>
+      out s!"rewrites: {st.rewrites}"
+      out s!"result {c.sortName nf.sort}: {printTerm c nf}"
+      modify fun s => { s with lastTerm := some (nf, m.name) }
+    | .error e =>
+      out s!"Error: {e} (after {st.rewrites} rewrites)"
+
+/-! ## Command loop -/
+
+def readLineRest (tok : Token) : TopM String := do
+  let s ← get
+  let text := (restOfLine s.input.src tok.stopPos).trim
+  let mut p := s.input.pos
+  while p < s.input.toks.size && s.input.toks[p]!.line == tok.line do
+    p := p + 1
+  set { s with input := { s.input with pos := p } }
+  return text
+
+mutual
+partial def runInput : TopM Bool := do
+  repeat
+    let some tok ← curToken? | return true
+    let ok ← try
+        let cont ← command tok
+        if !cont then return false
+        pure true
+      catch e =>
+        out s!"Error: {e}"
+        pure false
+    if !ok then
+      -- like obj3-to-top: abandon the rest of this input
+      return true
+  return true
+
+/-- Execute one command; returns false to quit. -/
+partial def command (tok : Token) : TopM Bool := do
+  let t := tok.text
+  match t with
+  | "obj" | "object" =>
+    let _ ← nextTok
+    defineModule "obj"
+  | "th" | "theory" =>
+    let _ ← nextTok
+    defineModule "th"
+  | "view" =>
+    let _ ← nextTok
+    defineView
+  | "make" =>
+    let _ ← nextTok
+    let some name ← nextTok | return true
+    let params ← if (← peekTok) == some "[" then readParams else pure #[]
+    let _ := params
+    expectTok "is"
+    let me ← readUntil ["endm"]
+    expectTok "endm"
+    out "=========================================="
+    out s!"make {name}"
+    let base ← evalModExp me
+    let mut m ← newModule name "obj"
+    m ← importInto m base "protecting"
+    m ← finalizeModule m
+    let s ← get
+    set { s with env := { s.env with modules := s.env.modules.insert name m }, cur := some name }
+  | "reduce" | "red" =>
+    let _ ← nextTok
+    doReduce
+  | "open" | "openr" =>
+    let _ ← nextTok
+    let me ← readUntilDot
+    let m ← if me.isEmpty then
+        match ← currentModule with
+        | some m => pure m
+        | none => throw (IO.userError "no current module")
+      else evalModExp me
+    out "=========================================="
+    out s!"open {tokStr me}"
+    modify fun s => { s with openMod := some m, openName := if t == "openr" then m.name else "" }
+  | "close" =>
+    let _ ← nextTok
+    out "=========================================="
+    out "close"
+    let s ← get
+    match s.openMod with
+    | some m =>
+      if s.openName != "" then
+        let m ← finalizeModule m
+        set { s with env := { s.env with modules := s.env.modules.insert s.openName m }, openMod := none }
+      else set { s with openMod := none }
+    | none => warn "Warning: no module open"
+  | "in" | "input" =>
+    let _ ← nextTok
+    let f ← readLineRest tok
+    runFile f
+  | "q" | "quit" | "eof" =>
+    return false
+  | "---" | "***" =>
+    let _ ← nextTok
+    let _ ← skipComment tok
+  | "--->" | "***>" =>
+    let _ ← nextTok
+    let txt ← skipComment tok
+    out "=========================================="
+    out (t ++ txt)
+  | "ev" | "eval" | "evq" | "eval-quiet" =>
+    let _ ← nextTok
+    skipSexp
+  | "select" =>
+    let _ ← nextTok
+    let me ← readUntilDot
+    let m ← evalModExp me
+    modify fun s => { s with cur := some m.name }
+  | "show" | "sh" | "set" | "do" | "compile" | "run" | "call-that" | "test" =>
+    let _ ← nextTok
+    let _ ← readUntilDot
+  | "start" | "apply" =>
+    let _ ← nextTok
+    let _ ← readUntilDot
+    out "=========================================="
+    out s!"{t}: proof-score commands are not supported yet"
+  | "parse" =>
+    let _ ← nextTok
+    let _ ← readUntilDot
+  | "cd" | "ls" | "pwd" =>
+    let _ ← nextTok
+    let _ ← readLineRest tok
+  | _ =>
+    -- module items while a module is open
+    match (← get).openMod with
+    | some m =>
+      if ["op","ops","var","vars","eq","cq","ceq","let","sort","sorts","subsort","subsorts",
+          "pr","protecting","ex","extending","us","using","inc","including","["].contains t then
+        out "=========================================="
+        let m' ← elabItem m tok
+        modify fun s => { s with openMod := some (m'.refresh s.env) }
+      else throw (IO.userError s!"unexpected input: {t}")
+    | none => throw (IO.userError s!"unexpected input: {t}")
+  return true
+
+partial def runFile (path : String) : TopM Unit := do
+  let s ← get
+  let dir := (System.FilePath.mk s.input.file).parent.getD "."
+  let p0 : System.FilePath := if path.startsWith "/" then path else dir / path
+  let p := if (← p0.pathExists) then p0 else p0.withExtension "obj"
+  let p := if (← p.pathExists) then p else
+    (System.FilePath.mk (p0.toString ++ ".obj"))
+  let src ← IO.FS.readFile p
+  let saved := s.input
+  set { s with input := { src, toks := tokenize src, file := p.toString } }
+  let _ ← runInput
+  modify fun s => { s with input := saved }
+end
+
+end Obj3
