@@ -78,15 +78,50 @@ function search(pairs) {
     }
     return found;
   }
-  const direct=probe(laws,[],"");
+  // Compose two exact term matches, allowing either equality to be reversed.
+  // Instantiate binders explicitly, even when a helper lists them differently.
+  function compose(goal,helpers){
+    const edges=helpers.flatMap(h=>[false,true].map(reverse=>({
+      from:reverse?h.b:h.a,to:reverse?h.a:h.b,id:h.id,
+      tactic:"  - "+(reverse?"symmetry; ":"")+"exact (law"+h.id+" "+h.vars.join(" ")+").\n"
+    })));
+    for(const left of edges){
+      if(left.from!==goal.a) continue;
+      const right=edges.find(e=>e.from===left.to && e.to===goal.b);
+      if(!right) continue;
+      const script="Lemma law"+goal.id+" : "+goal.statement+".\nProof.\n  intros "+
+        goal.vars.join(" ")+"; transitivity "+term(left.to)+".\n"+
+        left.tactic+right.tactic+"Qed.\n\n";
+      return {...goal,via:left.to,used:[left.id,right.id],cost:2,script};
+    }
+  }
   const scripts=ls=>ls.map(l=>l.script).join("");
-  const assisted=probe(laws.filter(l=>!direct.some(h=>h.id===l.id)),direct,scripts(direct));
-  const proved=[...direct,...assisted];
+  // Freeze the helper set for each round, so every edge points strictly
+  // backwards. Stop at a fixed point or when the candidate pool is empty.
+  const proved=[], rounds=[];
+  let open=laws;
+  while(open.length){
+    let hits=probe(open,proved,scripts(proved));
+    if(!hits.length) hits=open.map(l=>compose(l,proved)).filter(Boolean);
+    if(!hits.length) break;
+    for(const h of hits){
+      h.round=rounds.length+1;
+      h.depth=1+Math.max(-1,...h.used.filter(id=>id!==null).map(id=>proved.find(p=>p.id===id).depth));
+    }
+    rounds.push(hits.length);
+    proved.push(...hits);
+    open=open.filter(l=>!hits.some(h=>h.id===l.id));
+    console.log("Round",rounds.length,hits.length,"proved,",open.length,"open");
+  }
   const replay=preamble+scripts(proved);
   compile("PeanoLaws",replay);
+  const audit=compile("AuditLaws",replay+proved.map(p=>"Print Assumptions law"+p.id+".\n").join(""));
+  if((audit.match(/Closed under the global context/g)||[]).length!==proved.length)
+    throw Error("Check assumptions of generated proofs: "+audit);
   fs.writeFileSync(dir+"/site/PeanoLaws.v",replay);
-  fs.writeFileSync(dir+"/site/proofs.json",JSON.stringify({theory,total:laws.length,proved}));
-  console.log(laws.length,"candidates,",direct.length,"direct,",assisted.length,"assisted");
+  fs.writeFileSync(dir+"/site/proofs.json",JSON.stringify({theory,total:laws.length,proved,rounds,open,preamble}));
+  for(const l of open) console.log("Open",l.id,l.a,"=",l.b);
+
 }
 
 Object.defineProperty(globalThis,"obj3",{set(fn){

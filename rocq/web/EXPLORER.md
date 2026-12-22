@@ -56,8 +56,19 @@ During the site build, `node web/induction.cjs` runs the same Wasm
 enumeration used in the browser with term size five and sample size three.
 For each candidate it tries induction on each variable, computation, and
 rewriting the induction hypothesis in either direction. It retries the
-remaining goals using at most one directly proved lemma per case in
-either direction. This is a bounded search. A miss leaves the law open.
+remaining goals using at most one previously proved lemma per case in
+either direction. Each round can use all proofs from earlier rounds.
+When induction stalls, the search tries to connect each side through
+one shared term by symmetry and transitivity. Search stops when a round
+makes no progress or the pool is empty.
+
+Choose **Follow a proof chain** at size five to inspect the
+[three-variable reversal proof](examples/PeanoReversal.v). Of 57
+candidates, 19 passed direct induction, 29 used direct helpers and eight
+more used nested helpers. The last proof combines associativity with a
+third-round result through `X + (Y + Z)`. The script panel includes the
+definition of addition and all required lemmas in dependency order.
+The rounds describe this search strategy. Shorter proofs may exist.
 
 The search probes are discarded. A separate Rocq compilation replays
 all successful proofs with Qed before publishing the scripts and their

@@ -95,12 +95,12 @@ function display({rows,samples,groups,domain,variables,peano,proofs}) {
   const available=proved.filter(p=>index.has(p.a)&&index.has(p.b));
   $("catalog").hidden=!proofs;
   if(proofs){
-    const direct=proved.filter(p=>!p.cost).length;
+    const counts=proofs.rounds.map((n,i)=>"Round "+(i+1)+" · "+n);
     $("summary").textContent="At build time Rocq checked "+proved.length+" of "+proofs.total+
-      " size ≤ 5 candidates on inductive naturals. "+direct+" used direct induction and "+
-      (proved.length-direct)+" used helpers. The list shows proofs within your term bound.";
+      " size ≤ 5 candidates on inductive naturals. "+counts.join(" / ")+
+      ". The list shows proofs within your term bound.";
     $("laws").replaceChildren(new Option("Select an equation",""),
-      ...available.map(p=>new Option(equation(p),p.id)));
+      ...available.map(p=>new Option("R"+p.round+" · "+equation(p),p.id)));
     $("laws").onchange=()=>{
       if($("laws").value==="") return;
       const p=byId(+$("laws").value);
@@ -115,26 +115,33 @@ function display({rows,samples,groups,domain,variables,peano,proofs}) {
     $("proof").hidden=!proof;
     $("laws").value=proof?.id??"";
     if(proof){
-      $("induct").textContent="Induction on "+proof.x;
+      $("induct").textContent="Round "+proof.round+" · "+
+        (proof.via?"Transitivity through "+proof.via:"Induction on "+proof.x);
       $("helpers").replaceChildren();
-      const dependencies=[];
+      const dependencies=new Set();
+      function collect(p){
+        if(dependencies.has(p)) return;
+        for(const id of p.used) if(id!==null) collect(byId(id));
+        dependencies.add(p);
+      }
+      collect(proof);
       proof.used.forEach((id,i)=>{
         const line=document.createElement("p");
-        line.textContent=(i?"Successor case":"Base case")+" · ";
+        line.textContent=(proof.via?["First equality","Second equality"]:["Base case","Successor case"])[i]+" · ";
         if(id===null) line.append("No auxiliary lemma");
         else {
           const h=byId(id);
-          dependencies.push(h);
+          line.append("Round "+h.round+" · ");
           if(index.has(h.a)&&index.has(h.b))
             button(line,equation(h),()=>choose(h.a,h.b)).className="term";
           else line.append(equation(h)+" (raise term size to inspect)");
         }
         $("helpers").append(line);
       });
-      $("script").textContent=[...new Set(dependencies),proof].map(p=>p.script).join("");
+      $("script").textContent=proofs.preamble+[...dependencies].map(p=>p.script).join("");
     }
     title.textContent=proof?"Proved in Rocq · natural numbers":c.status;
-    const witness=proof?"The symbolic results differ. A separate induction proof establishes equality on naturals.":c.env ? Object.entries(c.env).filter(([x])=>varIds(a.term+" "+b.term,variables).includes(variables.indexOf(x))).map(([x,v])=>x+" = "+v).join(", ")+ " gives "+c.left+(peano?" ≠ ":" versus ")+c.right :
+    const witness=proof?"The symbolic results differ. A separate Rocq proof establishes equality on naturals.":c.env ? Object.entries(c.env).filter(([x])=>varIds(a.term+" "+b.term,variables).includes(variables.indexOf(x))).map(([x,v])=>x+" = "+v).join(", ")+ " gives "+c.left+(peano?" ≠ ":" versus ")+c.right :
       c.status==="Unknown" ? "No ground terms are available to test this pair." :
       c.status==="Conjecture" ? "All samples agree. A general proof is still open here." : "Both sides reach the same term using the given equations.";
     $("evidence").replaceChildren(title,"\n"+a.term+" → "+a.normal+"\n"+b.term+" → "+b.normal+"\n"+witness);
@@ -151,6 +158,8 @@ function display({rows,samples,groups,domain,variables,peano,proofs}) {
     ["Find a witness","(X + Y)","X"]
   ]) if(index.has(a)) button($("examples"),label,()=>choose(a,b));
 
+  const deepest=available.find(p=>p.via);
+  if(deepest) button($("examples"),"Follow a proof chain",()=>choose(deepest.a,deepest.b));
   $("found").replaceChildren();
   const candidates=discover(groups,variables);
   if(domain.length===1) $("status").textContent+=" · Only one ground result. Sample agreement is weak evidence.";

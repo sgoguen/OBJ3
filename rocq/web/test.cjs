@@ -25,9 +25,22 @@ Object.defineProperty(globalThis,"obj3",{set(fn){
     assert.equal(rows.length,308);
     assert.equal(samples.length,27);
     const laws = discover(groups);
-    const {proved,total}=require("../_build/site/proofs.json");
+    const {proved,total,rounds,open}=require("../_build/site/proofs.json");
     assert.equal(total,laws.length);
     const byId=id=>proved.find(p=>p.id===id);
+    assert.deepEqual(rounds,[19,29,8,1]);
+    assert.deepEqual(open,[]);
+    assert.equal(new Set(proved.map(p=>p.id)).size,total);
+    for(const p of proved){
+      const helpers=p.used.filter(id=>id!==null).map(byId);
+      assert(helpers.every(h=>h.round<p.round));
+      assert.equal(p.depth,1+Math.max(-1,...helpers.map(h=>h.depth)));
+      assert.deepEqual([p.a,p.b],laws[p.id]);
+    }
+    const reversal=proved.find(p=>p.a==="((X + Y) + Z)" && p.b==="((Z + Y) + X)");
+    assert.equal(reversal.depth,3);
+    assert.equal(reversal.via,"(X + (Y + Z))");
+    assert.deepEqual(reversal.used.map(id=>byId(id).depth),[0,2]);
     const comm=proved.find(p=>p.a==="(X + Y)" && p.b==="(Y + X)");
     assert.deepEqual(comm.used.map(id=>byId(id).b),["(0 + X)","(s(X) + Y)"]);
     assert.equal(proved.find(p=>p.a==="(X + (Y + Z))" && p.b==="((X + Y) + Z)").cost,0);
