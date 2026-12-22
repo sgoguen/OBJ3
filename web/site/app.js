@@ -337,6 +337,9 @@ function openFile(n) {
   status("Running…"); fillPicker(); renderAll(); run();
 }
 $("#file").onchange = (e) => openFile(e.target.value);
+if (rocq && $("#explore")) $("#explore").onclick = () => {
+  try { sessionStorage.setItem("obj3:explorer-input", view.state.doc.toString()); } catch {}
+};
 $("#new").onclick = () => {
   let i = 1; while (scratch().includes("untitled-" + i)) i++;
   const n = "untitled-" + i;

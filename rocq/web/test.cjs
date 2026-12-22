@@ -20,7 +20,7 @@ Object.defineProperty(globalThis,"obj3",{set(fn){
   setImmediate(()=>{
     assert.equal(fn("I"+prelude.text),"");
     for(const f of files) fn("F"+f.name+"\n"+f.text);
-    const { explore, compare, enumerate, discover } = require("./explore.js");
+    const { explore, compare, enumerate, discover, signature, switches } = require("./explore.js");
     const { rows, samples, groups } = explore(fn,5,2);
     assert.equal(rows.length,308);
     assert.equal(samples.length,27);
@@ -30,12 +30,34 @@ Object.defineProperty(globalThis,"obj3",{set(fn){
     assert.deepEqual(rows.map(r=>r.term),enumerate(5));
     assert.equal(new Set(rows.map(r=>r.term)).size,rows.length);
     const row = t => rows.find(r=>r.term===t);
-    const check = (a,b) => compare(row(a),row(b),samples);
+    const check = (a,b) => compare(row(a),row(b),samples,true);
     assert.equal(check("(X + 0)","X").status,"Derived by reduction");
     assert.equal(check("(0 + X)","X").status,"Conjecture");
     assert.equal(check("(X + Y)","(Y + X)").status,"Conjecture");
     assert.equal(check("((X + Y) + Z)","(X + (Y + Z))").status,"Conjecture");
     assert.deepEqual(check("(X + Y)","X"),{status:"Refuted",env:{X:"0",Y:"s(0)",Z:"0"},left:"s(0)",right:"0"});
+    const bits=explore(fn,4,2,switches);
+    assert.deepEqual(bits.domain,["lo","hi"]);
+    assert.equal(bits.samples.length,8);
+    const bit=t=>bits.rows.find(r=>r.term===t);
+    assert(discover(bits.groups,bits.variables).some(([a,b])=>a==="A" && b==="flip(flip(A))"));
+    assert.equal(compare(bit("meet(hi,A)"),bit("A"),bits.samples).status,"Derived by reduction");
+    assert.equal(compare(bit("flip(A)"),bit("A"),bits.samples).status,"Different results");
+    const free=explore(fn,3,2,"obj FREE is sort S . op _*_ : S S -> S . endo");
+    assert.equal(free.samples.length,0);
+    assert.equal(compare(free.rows[0],free.rows[1],free.samples).status,"Unknown");
+    const custom=explore(fn,3,1,`obj LIGHT is
+      --- Preserve case and avoid collisions with the generated constants.
+      sort Light . ops On Off objRigid0 : -> Light . op Flip : Light -> Light .
+      var Color : Light . eq Flip(On) = Off . eq Flip(Off) = On . endo`);
+    assert.equal(custom.rows.find(r=>r.term==="Flip(Color)").normal,"Flip(Color)");
+    assert.equal(custom.rows.find(r=>r.term==="Flip(On)").normal,"Off");
+    assert.equal(custom.rows.find(r=>r.term==="objRigid0").normal,"objRigid0");
+    const ternary=signature("obj T is sort S . op a : -> S . op f : S S S -> S . endo");
+    assert(enumerate(4,ternary).includes("f(X,Y,Z)"));
+    assert.throws(()=>signature("obj M is sorts A B . endo"),/one simple sort/);
+    assert.throws(()=>signature("obj M is sort S . pr BOOL . endo"),/Unsupported/);
+    assert.throws(()=>explore(fn,3,1,"obj BAD is sort S . op a : -> S . eq bad = a . endo"),/no parse/);
     let count=0, failed=0;
     for(const f of files){
       console.log(f.name);

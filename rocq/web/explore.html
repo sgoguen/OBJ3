@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Peano addition · OBJ3</title>
+<title>Theory explorer · OBJ3</title>
 <style>
 *{box-sizing:border-box}
 body{margin:auto;padding:24px 5%;max-width:1050px;background:#f4f6fa;color:#182b4f;font:16px/1.5 system-ui}
@@ -18,16 +18,25 @@ pre{overflow:auto}#status{font-size:14px;margin:10px 0}
 #evidence{background:#eef3fc;padding:14px;border-radius:8px;margin:16px 0 0;white-space:pre-line}
 #groups details{padding:10px 12px;margin:8px 0}
 .term{margin:4px 4px 0 0}#groups p{margin:10px 0 4px}
+textarea{display:block;width:100%;padding:12px;margin:12px 0;border-radius:8px;border:1px solid #acbdd5;font:15px/1.4 monospace;resize:vertical}
+#evidence,#status,.term,summary{overflow-wrap:anywhere}
+small{display:block;margin:8px 0;color:#465a77}
 </style>
 <a href="./">← OBJ3 · Rocq editor</a>
-<h1>Explore Peano addition</h1>
+<h1>Explore a single-sorted module</h1>
 <p>Which laws follow by rewriting? Which ones still need a proof?</p>
-<details><summary>Inspect the fixed OBJ theory</summary><pre id="source"></pre></details>
+<section>
+<div class="row"><label>Module <select id="preset"><option value="peano">Peano addition</option><option value="switch">Two-state switch</option><option value="custom">Your module</option></select></label>
+<button id="import" hidden>Load from editor</button></div>
+<textarea rows="9" id="source" aria-label="OBJ module" spellcheck="false"></textarea>
+<small>Use one obj … endo with one sort, constants, prefix operations or symbolic binary infix operations, and unconditional equations. Omit imports, attributes and commands. Loading from the editor drops trailing reduce commands.</small>
+</section>
 <div class="row">
 <label>Max term size <select id="limit"><option>3</option><option>4</option><option selected>5</option></select></label>
-<label>Sample values <select id="bound"><option value="1">0–1</option><option value="2" selected>0–2</option><option value="3">0–3</option></select></label>
+<label>Max sample size <select id="bound"><option value="1">2</option><option value="2" selected>3</option><option value="3">4</option></select></label>
 <button id="run">Explore</button>
 </div>
+<small>Samples use the first four distinct ground results at most. Try a larger size if several terms collapse to the same result.</small>
 <div role="status" id="status"></div>
 <main hidden>
 <section>
@@ -47,26 +56,36 @@ Each row inside a group shares one checked symbolic result. Equality across rows
 <div id="groups"></div>
 </section>
 </main>
-<p>Size counts every variable, constant and operator once. Symbolic runs use fresh constants for X, Y and Z. The Rocq checker checks individual reductions in a sort-erased theory. Sample agreement never adds a rewrite rule.</p>
+<p>Size counts every variable, constant and operator once. Symbolic runs use three fresh constants. The Rocq checker checks individual reductions in a sort-erased theory. Different outputs in a custom module need not denote unequal elements. Sample agreement never adds a rewrite rule.</p>
 <script src="explore.js"></script>
 <script>
 const $=id=>document.getElementById(id);
-$("source").textContent=theory;
+$("source").value=theory;
+let editorText;
+try { editorText=sessionStorage.getItem("obj3:explorer-input"); } catch {}
+$("import").hidden=!editorText;
 const main=document.querySelector("main");
 let worker,timer;
 function button(parent,label,action) {
   const b=document.createElement("button");
   b.textContent=label; b.onclick=action; parent.append(b); return b;
 }
-function display({rows,samples,groups}) {
+function display({rows,samples,groups,domain,variables,peano}) {
   const index=new Map(rows.map(r=>[r.term,r]));
-  $("status").textContent=rows.length+" terms · "+samples.length+" assignments · "+groups.length+" sample groups · "+groups.flat().length+" symbolic results";
+  const count=(n,label)=>n+" "+label+(n===1?"":"s");
+  $("status").textContent=[
+    count(rows.length,"term"),count(samples.length,"assignment"),
+    count(groups.length,"group"),count(groups.flat().length,"symbolic result"),
+    "Variables "+variables.join(", "),
+    domain.length?"Samples "+domain.join(", "):"No constants, symbolic comparison only"
+  ].join(" · ");
   function update(){
     const a=index.get($("lhs").value), b=index.get($("rhs").value);
-    const c=compare(a,b,samples);
+    const c=compare(a,b,samples,peano);
     const title=document.createElement("strong");
     title.textContent=c.status;
-    const witness=c.env ? Object.entries(c.env).filter(([x])=>(a.term+b.term).includes(x)).map(([x,v])=>x+" = "+v).join(", ")+ " gives "+c.left+" ≠ "+c.right :
+    const witness=c.env ? Object.entries(c.env).filter(([x])=>varIds(a.term+" "+b.term,variables).includes(variables.indexOf(x))).map(([x,v])=>x+" = "+v).join(", ")+ " gives "+c.left+(peano?" ≠ ":" versus ")+c.right :
+      c.status==="Unknown" ? "No ground terms are available to test this pair." :
       c.status==="Conjecture" ? "All samples agree. A general proof is still open here." : "Both sides reach the same term using the given equations.";
     $("evidence").replaceChildren(title,"\n"+a.term+" → "+a.normal+"\n"+b.term+" → "+b.normal+"\n"+witness);
   }
@@ -76,16 +95,20 @@ function display({rows,samples,groups}) {
   }
   function choose(a,b){$("lhs").value=a; $("rhs").value=b; update()}
   $("examples").replaceChildren();
-  for(const [label,a,b] of [
+  if(peano) for(const [label,a,b] of [
     ["Right identity","(X + 0)","X"],["Left identity","(0 + X)","X"],
     ["Commutativity","(X + Y)","(Y + X)"],["Associativity","((X + Y) + Z)","(X + (Y + Z))"],
     ["Find a witness","(X + Y)","X"]
   ]) if(index.has(a)) button($("examples"),label,()=>choose(a,b));
-  choose("(0 + X)","X");
+
   $("found").replaceChildren();
-  const candidates=discover(groups);
+  const candidates=discover(groups,variables);
+  if(domain.length===1) $("status").textContent+=" · Only one ground result. Sample agreement is weak evidence.";
+  if(peano) choose("(0 + X)","X");
+  else choose(...(candidates[0]||[rows[0].term,rows[1].term]));
+  if(!candidates.length) $("found").textContent="No matching candidates within these bounds.";
   for (const n of [1,2,3])
-    for (const [a,b] of candidates.filter(([t])=>t.match(/[XYZ]/g).length===n).slice(0,4))
+    for (const [a,b] of candidates.filter(([t])=>varIds(t,variables).length===n).slice(0,4))
       button($("found"),a+" = "+b,()=>{choose(a,b);$("lhs").focus()}).className="term";
   $("groups").replaceChildren();
   for(const group of groups){
@@ -103,10 +126,14 @@ function display({rows,samples,groups}) {
   }
   main.hidden=false;
 }
-function run(){
+function invalidate(){
   clearTimeout(timer);
   worker?.terminate();
   main.hidden=true;
+  $("status").textContent="Select Explore to check the edited module.";
+}
+function run(){
+  invalidate();
   $("status").textContent="Checking symbolic and ground reductions in Wasm…";
   worker=new Worker("explore.js");
   timer=setTimeout(()=>finish({error:"Timed out. Try a smaller bound."}),60000);
@@ -117,9 +144,27 @@ function run(){
   }
   worker.onerror=e=>finish({error:e.message});
   worker.onmessage=e=>finish(e.data);
-  worker.postMessage({limit:+$("limit").value,bound:+$("bound").value});
+  worker.postMessage({source:$("source").value,limit:+$("limit").value,bound:+$("bound").value});
 
 }
+let draft="";
+$("source").oninput=()=>{
+  draft=$("source").value;
+  $("preset").value="custom";
+  invalidate();
+};
+$("preset").onchange=()=>{
+  const selected=$("preset").value;
+  $("source").value=selected==="custom"?draft:selected==="switch"?switches:theory;
+  if ($("source").value) run();
+  else { invalidate(); $("source").focus(); }
+};
+$("import").onclick=()=>{
+  // The editor commonly appends demonstration reductions after endo.
+  $("source").value=editorText.replace(/(\bendo\b)\s*(?:(?:red|reduce)\s+[^.]*\.\s*)+$/,"$1");
+  $("source").oninput();
+  run();
+};
 $("run").onclick=$("limit").onchange=$("bound").onchange=run;
 run();
 </script>
