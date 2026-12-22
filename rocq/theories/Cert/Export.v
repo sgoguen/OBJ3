@@ -1,13 +1,10 @@
 (** Turning the rewrite engine's recorded steps into a certificate for the
     checker in [Cert/Logic.v].
 
-    Sorts are erased and operators are named by their token name and arity,
-    so overloads that share both are identified.  Steps made by built-in
-    operations (arithmetic, [==], retracts) become ground equations that
-    the certificate lists as trusted.  A mistake here only makes [check]
-    reject; it cannot make a wrong derivation pass. *)
+    The checker sees a sort-erased theory. The translation and ground
+    built-in equations remain trusted. *)
 
-From Stdlib Require Import List String Bool Arith.
+From Stdlib Require Import List String Bool Arith NArith ZArith SpecFloat.
 From Obj3 Require Import Util Core.Basic Core.Rewrite Front.Print.
 From Obj3 Require Cert.Logic.
 Import Cert.Logic (T, Var, App, Eqn, Sig, CStep, CondCert, Cert).
@@ -17,12 +14,39 @@ Local Open Scope list_scope.
 Local Open Scope nat_scope.
 
 Definition cert_key (c : Ctx) (o : OpId) : string :=
-  let i := c_op c o in join "" (op_name i) ++ "/" ++ show_nat (List.length (op_arity i)).
+  let i := c_op c o in
+  if strs_eqb (op_name i) ["true"] && String.eqb (op_module i) "TRUTH-VALUE"
+     && is_nil (op_arity i) then "true/0"
+  else "op:" ++ show_nat (fold_left Nat.min (overloads c o) o).
+
+(** Preserve literal constructors and exact float payloads independently
+    of the display precision. *)
+Definition literal_key (l : Lit) : string :=
+  let sign := fun b : bool => if b then "-" else "+" in
+  match l with
+  | LNat n => "nat:" ++ show_N n
+  | LInt z => "int:" ++ show_Z z
+  | LRat n d => "rat:" ++ show_Z n ++ "/" ++ show_N d
+  | LStr s => "str:" ++ s
+  | LFloat (S754_zero b) => "zero:" ++ sign b
+  | LFloat (S754_infinity b) => "inf:" ++ sign b
+  | LFloat S754_nan => "nan"
+  | LFloat (S754_finite b m e) =>
+      "float:" ++ sign b ++ show_Z (Zpos m) ++ ":" ++ show_Z e
+  end.
+
+Example literal_tags : literal_key (LNat 1) <> literal_key (LInt 1).
+Proof. discriminate. Qed.
+
+Example precise_floats :
+  literal_key (LFloat (S754_finite false 1 (-30))) <>
+  literal_key (LFloat (S754_finite false 1 (-31))).
+Proof. discriminate. Qed.
 
 Fixpoint to_T (c : Ctx) (t : Term) : T :=
   match t with
   | TVar x _ => Var x
-  | TLit l _ => App ("lit:" ++ show_lit l) []
+  | TLit l _ => App (literal_key l) []
   | TApp o l _ _ => App (cert_key c o) (map (to_T c) l)
   end.
 

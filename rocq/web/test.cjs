@@ -20,6 +20,22 @@ Object.defineProperty(globalThis,"obj3",{set(fn){
   setImmediate(()=>{
     assert.equal(fn("I"+prelude.text),"");
     for(const f of files) fn("F"+f.name+"\n"+f.text);
+    const { explore, compare, enumerate, discover } = require("./explore.js");
+    const { rows, samples, groups } = explore(fn,5,2);
+    assert.equal(rows.length,308);
+    assert.equal(samples.length,27);
+    const laws = discover(groups);
+    assert(laws.some(pair=>pair.includes("(X + Y)") && pair.includes("(Y + X)")));
+    assert(laws.some(pair=>pair.includes("((X + Y) + Z)") && pair.includes("(X + (Y + Z))")));
+    assert.deepEqual(rows.map(r=>r.term),enumerate(5));
+    assert.equal(new Set(rows.map(r=>r.term)).size,rows.length);
+    const row = t => rows.find(r=>r.term===t);
+    const check = (a,b) => compare(row(a),row(b),samples);
+    assert.equal(check("(X + 0)","X").status,"Derived by reduction");
+    assert.equal(check("(0 + X)","X").status,"Conjecture");
+    assert.equal(check("(X + Y)","(Y + X)").status,"Conjecture");
+    assert.equal(check("((X + Y) + Z)","(X + (Y + Z))").status,"Conjecture");
+    assert.deepEqual(check("(X + Y)","X"),{status:"Refuted",env:{X:"0",Y:"s(0)",Z:"0"},left:"s(0)",right:"0"});
     let count=0, failed=0;
     for(const f of files){
       console.log(f.name);

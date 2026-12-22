@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Peano addition · OBJ3</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;padding:24px 5%;max-width:1050px;background:#f4f6fa;color:#182b4f;font:16px/1.5 system-ui}
+a{color:#264d98} h1{font-size:clamp(26px,5vw,40px);margin:24px 0 0;letter-spacing:-.04em}
+h2{font-size:19px;margin:0 0 12px}
+section,details{background:white;border:1px solid #d5deeb;padding:18px;border-radius:12px;margin:14px 0}
+button,select{font:inherit;padding:6px 10px;border:1px solid #acbdd5;border-radius:7px;color:inherit;background:white;max-width:100%}
+button,summary{cursor:pointer}button:hover{background:#eaf1ff}
+#run{background:#21468a;color:white;padding-inline:24px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+code,pre,#lhs,#rhs,.term{font:15px/1.6 monospace}
+pre{overflow:auto}#status{font-size:14px;margin:10px 0}
+#evidence{background:#eef3fc;padding:14px;border-radius:8px;margin:16px 0 0;white-space:pre-line}
+#groups details{padding:10px 12px;margin:8px 0}
+.term{margin:4px 4px 0 0}#groups p{margin:10px 0 4px}
+</style>
+<a href="./">← OBJ3 · Rocq editor</a>
+<h1>Explore Peano addition</h1>
+<p>Which laws follow by rewriting? Which ones still need a proof?</p>
+<details><summary>Inspect the fixed OBJ theory</summary><pre id="source"></pre></details>
+<div class="row">
+<label>Max term size <select id="limit"><option>3</option><option>4</option><option selected>5</option></select></label>
+<label>Sample values <select id="bound"><option value="1">0–1</option><option value="2" selected>0–2</option><option value="3">0–3</option></select></label>
+<button id="run">Explore</button>
+</div>
+<div role="status" id="status"></div>
+<main hidden>
+<section>
+<h2>Compare two terms</h2>
+<div class="row"><select id="lhs" aria-label="Left term"></select> = <select id="rhs" aria-label="Right term"></select></div>
+<p class="row" id="examples"></p>
+<div id="evidence" aria-live="polite"></div>
+</section>
+<section>
+<h2>Conjectures from the search</h2>
+<p>Up to four pairs per variable count, using shortest representatives with the same variables appearing once per side. Variable renamings are filtered by first appearance on the left.</p>
+<div id="found" class="row"></div>
+</section>
+<section>
+<h2>Terms that agree on all samples</h2>
+Each row inside a group shares one checked symbolic result. Equality across rows is a conjecture. Select any term to compare it with the first in its group.
+<div id="groups"></div>
+</section>
+</main>
+<p>Size counts every variable, constant and operator once. Symbolic runs use fresh constants for X, Y and Z. The Rocq checker checks individual reductions in a sort-erased theory. Sample agreement never adds a rewrite rule.</p>
+<script src="explore.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+$("source").textContent=theory;
+const main=document.querySelector("main");
+let worker,timer;
+function button(parent,label,action) {
+  const b=document.createElement("button");
+  b.textContent=label; b.onclick=action; parent.append(b); return b;
+}
+function display({rows,samples,groups}) {
+  const index=new Map(rows.map(r=>[r.term,r]));
+  $("status").textContent=rows.length+" terms · "+samples.length+" assignments · "+groups.length+" sample groups · "+groups.flat().length+" symbolic results";
+  function update(){
+    const a=index.get($("lhs").value), b=index.get($("rhs").value);
+    const c=compare(a,b,samples);
+    const title=document.createElement("strong");
+    title.textContent=c.status;
+    const witness=c.env ? Object.entries(c.env).filter(([x])=>(a.term+b.term).includes(x)).map(([x,v])=>x+" = "+v).join(", ")+ " gives "+c.left+" ≠ "+c.right :
+      c.status==="Conjecture" ? "All samples agree. A general proof is still open here." : "Both sides reach the same term using the given equations.";
+    $("evidence").replaceChildren(title,"\n"+a.term+" → "+a.normal+"\n"+b.term+" → "+b.normal+"\n"+witness);
+  }
+  for(const id of ["lhs","rhs"]){
+    $(id).replaceChildren(...rows.map(r=>new Option(r.term,r.term)));
+    $(id).onchange=update;
+  }
+  function choose(a,b){$("lhs").value=a; $("rhs").value=b; update()}
+  $("examples").replaceChildren();
+  for(const [label,a,b] of [
+    ["Right identity","(X + 0)","X"],["Left identity","(0 + X)","X"],
+    ["Commutativity","(X + Y)","(Y + X)"],["Associativity","((X + Y) + Z)","(X + (Y + Z))"],
+    ["Find a witness","(X + Y)","X"]
+  ]) if(index.has(a)) button($("examples"),label,()=>choose(a,b));
+  choose("(0 + X)","X");
+  $("found").replaceChildren();
+  const candidates=discover(groups);
+  for (const n of [1,2,3])
+    for (const [a,b] of candidates.filter(([t])=>t.match(/[XYZ]/g).length===n).slice(0,4))
+      button($("found"),a+" = "+b,()=>{choose(a,b);$("lhs").focus()}).className="term";
+  $("groups").replaceChildren();
+  for(const group of groups){
+    const first=group[0][0];
+    const d=document.createElement("details"), s=document.createElement("summary");
+    s.textContent=first+" · "+group.flat().length+" terms · "+group.length+" symbolic results";
+    d.append(s);
+    for(const terms of group){
+      const p=document.createElement("p");
+      p.textContent="→ "+index.get(terms[0]).normal+"  ";
+      for(const t of terms) button(p,t,()=>{choose(t,first);$("lhs").focus()}).className="term";
+      d.append(p);
+    }
+    $("groups").append(d);
+  }
+  main.hidden=false;
+}
+function run(){
+  clearTimeout(timer);
+  worker?.terminate();
+  main.hidden=true;
+  $("status").textContent="Checking symbolic and ground reductions in Wasm…";
+  worker=new Worker("explore.js");
+  timer=setTimeout(()=>finish({error:"Timed out. Try a smaller bound."}),60000);
+  function finish(data){
+    clearTimeout(timer);worker.terminate();
+    if(data.error) $("status").textContent="Unknown · "+data.error;
+    else display(data);
+  }
+  worker.onerror=e=>finish({error:e.message});
+  worker.onmessage=e=>finish(e.data);
+  worker.postMessage({limit:+$("limit").value,bound:+$("bound").value});
+
+}
+$("run").onclick=$("limit").onchange=$("bound").onchange=run;
+run();
+</script>
+</html>
