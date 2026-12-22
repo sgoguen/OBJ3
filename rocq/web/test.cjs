@@ -25,6 +25,13 @@ Object.defineProperty(globalThis,"obj3",{set(fn){
     assert.equal(rows.length,308);
     assert.equal(samples.length,27);
     const laws = discover(groups);
+    const {proved,total}=require("../_build/site/proofs.json");
+    assert.equal(total,laws.length);
+    const byId=id=>proved.find(p=>p.id===id);
+    const comm=proved.find(p=>p.a==="(X + Y)" && p.b==="(Y + X)");
+    assert.deepEqual(comm.used.map(id=>byId(id).b),["(0 + X)","(s(X) + Y)"]);
+    assert.equal(proved.find(p=>p.a==="(X + (Y + Z))" && p.b==="((X + Y) + Z)").cost,0);
+    assert.doesNotMatch(fs.readFileSync("_build/site/PeanoLaws.v","utf8"),/Abort|Admitted|Axiom/);
     assert(laws.some(pair=>pair.includes("(X + Y)") && pair.includes("(Y + X)")));
     assert(laws.some(pair=>pair.includes("((X + Y) + Z)") && pair.includes("(X + (Y + Z))")));
     assert.deepEqual(rows.map(r=>r.term),enumerate(5));

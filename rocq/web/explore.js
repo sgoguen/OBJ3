@@ -188,7 +188,7 @@ function compare(a,b,samples,peano=false) {
   return {status:a.normal===b.normal ? "Derived by reduction" : "Conjecture"};
 }
 
-if (typeof module!=="undefined") module.exports={explore,compare,enumerate,discover,signature,switches};
+if (typeof module!=="undefined") module.exports={theory,explore,compare,enumerate,discover,signature,switches};
 else if (typeof document==="undefined") {
   let ready;
   const engine=new Promise(resolve=>{ready=resolve});
@@ -200,7 +200,12 @@ else if (typeof document==="undefined") {
       const [prelude]=await (await fetch("library.json")).json();
       const err=fn("I"+prelude.text);
       if (err) throw Error(err);
-      postMessage(explore(fn,data.limit,data.bound,data.source));
+      const result=explore(fn,data.limit,data.bound,data.source);
+      if (result.peano) {
+        const proofs=await (await fetch("proofs.json")).json();
+        if (proofs.theory===theory) result.proofs=proofs;
+      }
+      postMessage(result);
     } catch(e) { postMessage({error:String(e)}); }
   };
 }

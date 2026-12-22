@@ -44,15 +44,25 @@ small{display:block;margin:8px 0;color:#465a77}
 <div class="row"><select id="lhs" aria-label="Left term"></select> = <select id="rhs" aria-label="Right term"></select></div>
 <p class="row" id="examples"></p>
 <div id="evidence" aria-live="polite"></div>
+<div id="proof" hidden>
+<h3 id="induct"></h3>
+<div id="helpers"></div>
+<details><summary>Inspect the checked Rocq proof</summary><pre id="script"></pre></details>
+</div>
+<div id="catalog" hidden>
+<small id="summary"></small>
+<label>Checked proofs <select id="laws"></select></label>
+<a download href="PeanoLaws.v">PeanoLaws.v</a>
+</div>
 </section>
 <section>
-<h2>Conjectures from the search</h2>
+<h2>Equations from the search</h2>
 <p>Up to four pairs per variable count, using shortest representatives with the same variables appearing once per side. Variable renamings are filtered by first appearance on the left.</p>
 <div id="found" class="row"></div>
 </section>
 <section>
 <h2>Terms that agree on all samples</h2>
-Each row inside a group shares one checked symbolic result. Equality across rows is a conjecture. Select any term to compare it with the first in its group.
+Each row inside a group shares one checked symbolic result. Equality across rows needs a separate proof. Select any term to compare it with the first in its group.
 <div id="groups"></div>
 </section>
 </main>
@@ -70,7 +80,7 @@ function button(parent,label,action) {
   const b=document.createElement("button");
   b.textContent=label; b.onclick=action; parent.append(b); return b;
 }
-function display({rows,samples,groups,domain,variables,peano}) {
+function display({rows,samples,groups,domain,variables,peano,proofs}) {
   const index=new Map(rows.map(r=>[r.term,r]));
   const count=(n,label)=>n+" "+label+(n===1?"":"s");
   $("status").textContent=[
@@ -79,12 +89,52 @@ function display({rows,samples,groups,domain,variables,peano}) {
     "Variables "+variables.join(", "),
     domain.length?"Samples "+domain.join(", "):"No constants, symbolic comparison only"
   ].join(" · ");
+  const proved=proofs?.proved||[];
+  const equation=p=>p.a+" = "+p.b;
+  const byId=id=>proved.find(p=>p.id===id);
+  const available=proved.filter(p=>index.has(p.a)&&index.has(p.b));
+  $("catalog").hidden=!proofs;
+  if(proofs){
+    const direct=proved.filter(p=>!p.cost).length;
+    $("summary").textContent="At build time Rocq checked "+proved.length+" of "+proofs.total+
+      " size ≤ 5 candidates on inductive naturals. "+direct+" used direct induction and "+
+      (proved.length-direct)+" used helpers. The list shows proofs within your term bound.";
+    $("laws").replaceChildren(new Option("Select an equation",""),
+      ...available.map(p=>new Option(equation(p),p.id)));
+    $("laws").onchange=()=>{
+      if($("laws").value==="") return;
+      const p=byId(+$("laws").value);
+      choose(p.a,p.b);
+    };
+  }
   function update(){
     const a=index.get($("lhs").value), b=index.get($("rhs").value);
     const c=compare(a,b,samples,peano);
     const title=document.createElement("strong");
-    title.textContent=c.status;
-    const witness=c.env ? Object.entries(c.env).filter(([x])=>varIds(a.term+" "+b.term,variables).includes(variables.indexOf(x))).map(([x,v])=>x+" = "+v).join(", ")+ " gives "+c.left+(peano?" ≠ ":" versus ")+c.right :
+    const proof=available.find(p=>(p.a===a.term&&p.b===b.term)||(p.b===a.term&&p.a===b.term));
+    $("proof").hidden=!proof;
+    $("laws").value=proof?.id??"";
+    if(proof){
+      $("induct").textContent="Induction on "+proof.x;
+      $("helpers").replaceChildren();
+      const dependencies=[];
+      proof.used.forEach((id,i)=>{
+        const line=document.createElement("p");
+        line.textContent=(i?"Successor case":"Base case")+" · ";
+        if(id===null) line.append("No auxiliary lemma");
+        else {
+          const h=byId(id);
+          dependencies.push(h);
+          if(index.has(h.a)&&index.has(h.b))
+            button(line,equation(h),()=>choose(h.a,h.b)).className="term";
+          else line.append(equation(h)+" (raise term size to inspect)");
+        }
+        $("helpers").append(line);
+      });
+      $("script").textContent=[...new Set(dependencies),proof].map(p=>p.script).join("");
+    }
+    title.textContent=proof?"Proved in Rocq · natural numbers":c.status;
+    const witness=proof?"The symbolic results differ. A separate induction proof establishes equality on naturals.":c.env ? Object.entries(c.env).filter(([x])=>varIds(a.term+" "+b.term,variables).includes(variables.indexOf(x))).map(([x,v])=>x+" = "+v).join(", ")+ " gives "+c.left+(peano?" ≠ ":" versus ")+c.right :
       c.status==="Unknown" ? "No ground terms are available to test this pair." :
       c.status==="Conjecture" ? "All samples agree. A general proof is still open here." : "Both sides reach the same term using the given equations.";
     $("evidence").replaceChildren(title,"\n"+a.term+" → "+a.normal+"\n"+b.term+" → "+b.normal+"\n"+witness);

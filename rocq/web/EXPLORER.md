@@ -44,3 +44,28 @@ the checker. Agreement on samples is a conjecture. Different results
 need not refute equality in a nonconfluent system. Only the unchanged
 Peano preset labels unequal natural-number results as refutations.
 No discovered law is added to the theory.
+
+## Finding auxiliary lemmas
+
+Choose Peano addition and Commutativity at size five. Each case links to
+the equation that closes it. Inspect the script or download the full
+PeanoLaws.v file. A [standalone excerpt](examples/PeanoCommutativity.v)
+contains just the two helpers and the commutativity proof.
+
+During the site build, `node web/induction.cjs` runs the same Wasm
+enumeration used in the browser with term size five and sample size three.
+For each candidate it tries induction on each variable, computation, and
+rewriting the induction hypothesis in either direction. It retries the
+remaining goals using at most one directly proved lemma per case in
+either direction. This is a bounded search. A miss leaves the law open.
+
+The search probes are discarded. A separate Rocq compilation replays
+all successful proofs with Qed before publishing the scripts and their
+case dependencies. No candidate becomes an OBJ rewrite rule.
+
+The theorem statements concern the natural numbers in Rocq. The
+interpretation of the two PEANO equations as recursion on the right
+argument is hand-written and pinned to the preset. The translation from
+OBJ is not formally verified. The browser looks up checked proofs by
+term pair, independently of the selected sample size. Custom modules
+retain their symbolic and sample comparisons only.
