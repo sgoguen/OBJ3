@@ -1,0 +1,43 @@
+# Build products
+/bin/
+/tests/out/
+/tests/out.*.log
+source/obj3/sbcl-fasl/
+source/obj3/**/*.o
+source/obj3/**/*.c
+source/obj3/**/*.h
+source/obj3/**/*.data
+lean/.lake/
+lean/tests/out/
+
+# Live editor build
+web/.work/
+web/dist/
+web/editor/node_modules/
+/out/
+__pycache__/
+
+# Rocq
+*.vo
+*.vok
+*.vos
+*.glob
+*.aux
+extracted/*.cmi
+extracted/*.cmo
+rocq/_build/
+
+.lia.cache
+.nia.cache
+.Makefile.rocq.d
+Makefile.rocq
+Makefile.rocq.conf
+rocq/tests/out/
+extracted/grader.ml
+extracted/grader.mli
+extracted/grader
+*.out
+*.o
+*.cmo
+*.cmi
+*.cmx

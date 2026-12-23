@@ -66,3 +66,84 @@
 #+CMU
 (defun bye ()
   (finish-output) (quit))
+
+;;; SBCL
+;;
+;; OBJ3 lives in the USER package.  SBCL has no USER package, and its
+;; COMMON-LISP-USER package uses SB-EXT etc., so OBJ3 gets its own
+;; package with the nickname USER.  OBJ3 defines a structure named SORT,
+;; which clashes with CL:SORT, so SORT is shadowed and the function is
+;; forwarded to CL:SORT.
+
+#+SBCL
+(defpackage "OBJ3"
+  (:use "COMMON-LISP")
+  (:nicknames "USER")
+  (:shadow "SORT"
+           "UNION" "NUNION" "INTERSECTION" "NINTERSECTION"
+           "SET-DIFFERENCE" "NSET-DIFFERENCE"))
+
+#+SBCL (in-package "OBJ3")
+
+#+SBCL
+(defun sort (sequence predicate &rest args)
+  (apply #'cl:sort sequence predicate args))
+
+#+SBCL
+(define-compiler-macro sort (&whole form sequence predicate &rest args)
+  (declare (ignore form))
+  `(cl:sort ,sequence ,predicate ,@args))
+
+
+;; The order of the result of UNION etc. is implementation dependent.
+;; OBJ3 prints some of these lists (e.g. "show all rules"), so use the
+;; same order as GCL: the elements of LIST1, in order, then LIST2.
+#+SBCL
+(defun obj3-set-member (x list key test test-not)
+  (let ((kx (if key (funcall key x) x)))
+    (cond (test-not (member kx list :key key :test-not test-not))
+          (test (member kx list :key key :test test))
+          (t (member kx list :key key)))))
+
+#+SBCL
+(defun union (list1 list2 &key key test test-not)
+  (append (remove-if #'(lambda (x) (obj3-set-member x list2 key test test-not))
+                     list1)
+          list2))
+
+#+SBCL
+(defun nunion (list1 list2 &rest args)
+  (apply #'union list1 list2 args))
+
+#+SBCL
+(defun intersection (list1 list2 &key key test test-not)
+  (remove-if-not #'(lambda (x) (obj3-set-member x list2 key test test-not))
+                 list1))
+
+#+SBCL
+(defun nintersection (list1 list2 &rest args)
+  (apply #'intersection list1 list2 args))
+
+#+SBCL
+(defun set-difference (list1 list2 &key key test test-not)
+  (remove-if #'(lambda (x) (obj3-set-member x list2 key test test-not))
+             list1))
+
+#+SBCL
+(defun nset-difference (list1 list2 &rest args)
+  (apply #'set-difference list1 list2 args))
+
+#+SBCL
+(defun bye (&optional (code 0))
+  (finish-output)
+  (sb-ext:exit :code code :abort t))
+
+#+SBCL
+(defun quit (&optional (code 0)) (bye code))
+
+#+SBCL
+(defun system (cmd)
+  (finish-output)
+  (sb-ext:process-exit-code
+   (sb-ext:run-program "/bin/sh" (list "-c" cmd)
+                       :input t :output t :error t)))

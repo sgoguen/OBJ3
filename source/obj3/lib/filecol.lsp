@@ -46,11 +46,25 @@
 (defun filecol (x) 0)
 
 #+GCL
-(defCfun "static object filecol(x) object x;" :int
-  " Creturn(make_fixnum(file_column(x)));")
+(Clines "extern int file_column(object);"
+        "object obj3_filecol(object x) { return make_fixnum(file_column(x)); }")
 
 #+GCL
-(defentry filecol (object) (object filecol))
+(defentry obj3-file-column (object) (object obj3_filecol))
+
+;; *standard-output* is a synonym for *terminal-io*, a two-way stream;
+;; file_column only knows about the underlying file stream.
+#+GCL
+(defun filecol (x)
+  (loop
+    (cond ((si::synonym-stream-p x) (setq x (symbol-value (synonym-stream-symbol x))))
+          ((typep x 'two-way-stream) (setq x (two-way-stream-output-stream x)))
+          (t (return))))
+  (let ((col (obj3-file-column x)))
+    (if (and (integerp col) (<= 0 col)) col 0)))
+
+#+SBCL
+(defun filecol (x) (or (sb-impl::charpos x) 0))
 
 #+LUCID
 (defun filecol (x) (lucid::calculate-output-column x))

@@ -1,0 +1,14 @@
+name = "obj3"
+version = "0.1.0"
+defaultTargets = ["obj3"]
+
+[[lean_lib]]
+name = "Obj3"
+
+[[lean_exe]]
+name = "obj3"
+root = "Main"
+
+[[lean_exe]]
+name = "webtest"
+root = "WebTest"

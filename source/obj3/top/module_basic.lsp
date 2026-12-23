@@ -540,7 +540,11 @@
       (if (typep tm 'sort)
           (mod_eval$$find_sort_in module (sort$name tm))
           ;; kiniry 25 Sept 2003 - Should CLISP use the second variant?
-          #-CMU tm
+          #-(or CMU SBCL) tm
+          #+SBCL (let ((lam (obj3-lambda-of tm)))
+                   (if lam
+                       (make_function (mod_eval$$recreate_bi_term module lam))
+                       tm))
           #+CMU (if (and (typep tm 'function)
                          (function-lambda-expression tm))
                     (make_function
