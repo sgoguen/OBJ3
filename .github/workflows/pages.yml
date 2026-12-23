@@ -1,74 +1,77 @@
 name: Deploy OBJ3 live editor
-
 on:
+  workflow_run:
+    workflows: ["Build OBJ3 Rocq live editor"]
+    branches: [live-editor]
+    types: [completed]
   workflow_dispatch:
-  push:
-    branches: [master]
-    paths:
-      - '.github/workflows/pages.yml'
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: obj3-pages
   cancel-in-progress: false
 
 jobs:
-  build:
+  artifact:
+    if: github.event_name == 'workflow_run' && (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Checkout the editor source
-        uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          path: pages
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: pages/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: debian:sid
+    steps:
+      - name: Install Rocq, OCaml and Wasm toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            bash ca-certificates curl git make python3 coq libcoq-stdlib ocaml \
+            ocaml-findlib libzarith-ocaml-dev js-of-ocaml binaryen
+          rocq c -v
+          wasm_of_ocaml --version
+          wasm-opt --version
+      - uses: actions/checkout@v4
         with:
           ref: live-editor
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-
-      - name: Install Lean via elan
-        run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Install Emscripten 4.0.9
-        run: |
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
-          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.9
-          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.9
-
-      - name: Build the editor
-        env:
-          JOBS: '2'
-        run: |
-          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          (cd lean && lean --version && lake --version)
-          emcc --version
-          bash web/build.sh
-          test -s web/dist/index.html
-          test -s web/dist/engine/obj3.wasm
-          test -s web/dist/engine/obj3.js
-          test -s web/dist/vendor/codemirror.js
-          test -s web/dist/library.json
-          touch web/dist/.nojekyll
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+          node-version: '24'
+      - name: Compile and test the Rocq editor
+        run: bash web/build.sh
+      - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
 
   deploy:
-    needs: build
+    needs: [artifact, build]
+    if: always() && !cancelled() && (needs.artifact.result == 'success' || needs.build.result == 'success')
     runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
+      - id: deployment
         uses: actions/deploy-pages@v4
