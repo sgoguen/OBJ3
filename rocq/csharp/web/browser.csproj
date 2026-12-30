@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>obj3</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Core Condition="'$(Core)' == ''">../../_build/csharp/Core.cs</Core>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <WarningLevel>0</WarningLevel>
+    <NoWarn>$(NoWarn);CS0162;CS0164;CS1717;CS8981</NoWarn>
+    <!-- Compile ahead of time: the interpreter alone is many times slower. -->
+    <RunAOTCompilation Condition="'$(RunAOTCompilation)' == ''">true</RunAOTCompilation>
+    <WasmStripILAfterAOT>true</WasmStripILAfterAOT>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
+    <EventSourceSupport>false</EventSourceSupport>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <CompressionEnabled>false</CompressionEnabled>
+    <!-- Lists and terms are walked recursively. -->
+    <EmccStackSize>64MB</EmccStackSize>
+    <WasmInitialHeapSize>268435456</WasmInitialHeapSize>
+    <EmccMaximumHeapSize>4294967296</EmccMaximumHeapSize>
+    <WasmFingerprintAssets>false</WasmFingerprintAssets>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(Core)" Link="Core.cs" />
+    <Compile Include="../Runtime.cs;../Host.cs;Browser.cs" />
+  </ItemGroup>
+</Project>

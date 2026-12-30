@@ -47,3 +47,31 @@ wasm: theories
 
 wasm-test: wasm
 	node web/test.cjs
+
+# The same interpreter as C#: rocq2cs.py translates Rocq's JSON extraction.
+.PHONY: csharp csharp-test csharp-wasm csharp-wasm-test
+CS = $(BUILD)/csharp
+CS_ROOTS = init_top init_io after_prelude table_map start_file run_command finished take_output
+CS_STATES = --state rState --state topState --state iOState
+
+$(CS)/obj3_core.json: $(THEORIES) csharp/ExtractCSharp.v Makefile.rocq
+	$(MAKE) -f Makefile.rocq
+	mkdir -p $(CS)
+	cd $(CS) && rocq c -Q ../../theories Obj3 -o ExtractCSharp.vo ../../csharp/ExtractCSharp.v
+
+$(CS)/Core.cs: $(CS)/obj3_core.json csharp/rocq2cs.py
+	python3 csharp/rocq2cs.py $(CS_STATES) $< Obj3 Core $(CS_ROOTS) > $@.tmp
+	mv $@.tmp $@
+
+csharp: $(CS)/Core.cs
+	dotnet build csharp/cli/obj3.csproj -c Release -o $(CS)/cli
+
+csharp-test: csharp
+	OBJ3=$(CURDIR)/$(CS)/cli/obj3 bash tests/run.sh
+
+csharp-wasm: $(CS)/Core.cs
+	dotnet publish csharp/web/browser.csproj -c Release -o $(CS)/web
+	sh csharp/page.sh
+
+csharp-wasm-test: csharp-wasm
+	SITE=$(CS)/site node web/test.cjs

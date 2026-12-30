@@ -108,3 +108,40 @@ The browser extraction caps recorded rewrite history at 256 steps per
 trace to bound memory on the tree lessons. The UI shows up to 100.
 Truncated traces skip certification. The reduction budget is unchanged.
 The checker still trusts built-ins and memoized results and erases sorts.
+
+## C# build (experimental)
+
+    make csharp-test         # C# source, _build/csharp/cli/obj3, all transcripts
+    make csharp-wasm-test    # the browser editor running the C#, and its test
+    python3 -m http.server 8000 --directory _build/csharp/site
+
+Rocq cannot extract to C#. It can extract to JSON, which holds the same
+typed intermediate program that its OCaml back end prints, and
+`csharp/rocq2cs.py` turns that into ordinary typed C#: generics, sealed
+classes, enums, `switch` statements and loops. The result is
+`_build/csharp/Core.cs`.
+
+| Path | Contents |
+|------|----------|
+| `csharp/ExtractCSharp.v` | extraction directives |
+| `csharp/rocq2cs.py` | the translator: type inference, inlining of the state monads, printing |
+| `csharp/Runtime.cs` | integers, characters and strings, which the directives map to .NET |
+| `csharp/Host.cs`, `csharp/cli` | floats and the command line program |
+| `csharp/web` | the entry point for the editor, compiled ahead of time to WebAssembly |
+
+Things to know:
+
+* The translator, `Runtime.cs` and the directives are trusted. Rocq proves
+  nothing about them; the evidence is the recorded transcripts.
+* C# has no tail calls. Self tail calls become loops and the small functions
+  of the state monads are inlined, so monadic folds are loops too. Other deep
+  recursion uses the stack: 1 GB in the command line program, but only what
+  the browser gives a worker in the editor.
+* It is about 2 to 3 times slower than the OCaml builds, and the download is
+  7.9 MB before compression where the OCaml WebAssembly is 0.26 MB.
+* The translator covers the parts of extracted programs that this one uses.
+  It stops with an error on type coercions (`Obj.magic`), nested patterns and
+  primitive integers, floats and arrays.
+
+Needs Rocq as above, Python 3, npm and the .NET 10 SDK. The browser build
+also needs `dotnet workload install wasm-tools`.
