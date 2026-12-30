@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- Keep build products out of the source tree. -->
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../_build/csharp/obj-$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../_build/csharp/bin-$(MSBuildProjectName)/</BaseOutputPath>
+  </PropertyGroup>
+</Project>

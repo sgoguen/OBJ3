@@ -1,7 +1,9 @@
 // Run the actual generated Wasm under Node. Compare reduction results in order.
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
-const [prelude,...files] = require("../_build/site/library.json");
+// SITE names another build of the same page, such as the C# one.
+const site = require("node:path").resolve(process.env.SITE || "_build/site");
+const [prelude,...files] = require(site+"/library.json");
 const results = s => s.split("\n").filter(l=>l.startsWith("result "));
 function run(fn, name, src) {
   fn("R"+name+"\n"+src);
@@ -37,4 +39,4 @@ Object.defineProperty(globalThis,"obj3",{set(fn){
     if(failed) process.exitCode=1;
   });
 }});
-require("../_build/site/obj3.js");
+require(site+"/obj3.js");
